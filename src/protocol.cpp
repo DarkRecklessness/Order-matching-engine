@@ -1,0 +1,124 @@
+#include "ome/protocol.hpp"
+
+#include "ome/bytes.hpp"
+
+#include <algorithm>
+#include <limits>
+
+namespace ome::protocol {
+namespace {
+
+inline constexpr std::size_t cancel_size = 8;
+
+std::optional<std::size_t> RequestSize(Type type) {
+    switch (type) {
+        case Type::Login: return login_size;
+        case Type::NewOrder: return max_command_size;
+        case Type::CancelOrder: return cancel_size;
+        case Type::OpenTrading:
+        case Type::CloseTrading: return 0;
+        case Type::Reply: return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+HeaderBytes EncodeHeader(Type type, std::uint16_t size) {
+    HeaderBytes header{version, static_cast<std::uint8_t>(type), 0, 0};
+    bytes::Write(std::span(header).last<2>(), size);
+    return header;
+}
+
+}  // namespace
+
+std::optional<Header> DecodeHeader(HeaderBytes header) {
+    const auto type = static_cast<Type>(header[1]);
+    const auto size = bytes::Read<std::uint16_t>(std::span(header).last<2>());
+    if (header[0] != version || RequestSize(type) != size) {
+        return std::nullopt;
+    }
+    return Header{type, size};
+}
+
+std::optional<Login> DecodeLogin(std::span<const std::uint8_t> body) {
+    if (body.size() != login_size) {
+        return std::nullopt;
+    }
+    Login login{bytes::Read<std::uint64_t>(body.first<8>()), {}};
+    std::ranges::copy(body.last<token_size>(), login.token.begin());
+    return login;
+}
+
+std::optional<CommandPayload> DecodeCommand(Header header, std::span<const std::uint8_t> body) {
+    if (body.size() != header.size || RequestSize(header.type) != header.size) {
+        return std::nullopt;
+    }
+    switch (header.type) {
+        case Type::NewOrder: {
+            const NewOrder order{
+                bytes::Read<std::uint64_t>(body.first<8>()),
+                bytes::Read<std::uint32_t>(body.subspan<8, 4>()),
+                static_cast<Side>(body[12]),
+                static_cast<OrderMode>(body[13]),
+                bytes::Read<std::uint64_t>(body.subspan<14, 8>()),
+                bytes::Read<std::uint64_t>(body.last<8>()),
+            };
+            constexpr auto max_value = std::numeric_limits<std::int64_t>::max();
+            if (order.client_order_id == 0 || order.instrument_id != 1 ||
+                (order.side != Side::Buy && order.side != Side::Sell) ||
+                (order.mode != OrderMode::Limit && order.mode != OrderMode::Ioc) ||
+                order.price_ticks == 0 || order.price_ticks > max_value ||
+                order.quantity == 0 || order.quantity > max_value) {
+                return std::nullopt;
+            }
+            return order;
+        }
+        case Type::CancelOrder: {
+            const auto id = bytes::Read<std::uint64_t>(body.first<8>());
+            if (id == 0) {
+                return std::nullopt;
+            }
+            return CancelOrder{id};
+        }
+        case Type::OpenTrading: return OpenTrading{};
+        case Type::CloseTrading: return CloseTrading{};
+        case Type::Login:
+        case Type::Reply: return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+EncodedCommand EncodeCommand(const CommandPayload& payload) {
+    EncodedCommand result;
+    const auto body = std::span(result.body);
+    if (const auto* order = std::get_if<NewOrder>(&payload)) {
+        result.header = EncodeHeader(Type::NewOrder, max_command_size);
+        bytes::Write(body.first<8>(), order->client_order_id);
+        bytes::Write(body.subspan<8, 4>(), order->instrument_id);
+        body[12] = static_cast<std::uint8_t>(order->side);
+        body[13] = static_cast<std::uint8_t>(order->mode);
+        bytes::Write(body.subspan<14, 8>(), order->price_ticks);
+        bytes::Write(body.last<8>(), order->quantity);
+    } else if (const auto* cancel = std::get_if<CancelOrder>(&payload)) {
+        result.header = EncodeHeader(Type::CancelOrder, cancel_size);
+        bytes::Write(body.first<8>(), cancel->client_order_id);
+    } else {
+        const auto type = std::holds_alternative<OpenTrading>(payload) ? Type::OpenTrading
+                                                                      : Type::CloseTrading;
+        result.header = EncodeHeader(type, 0);
+    }
+    return result;
+}
+
+ReplyFrame EncodeReply(std::uint64_t sequence, std::uint32_t index, Status status,
+                       std::uint64_t client_order_id) {
+    ReplyFrame frame{};
+    std::ranges::copy(EncodeHeader(Type::Reply, reply_size), frame.begin());
+    const auto body = std::span(frame).subspan<header_size>();
+    bytes::Write(body.first<8>(), sequence);
+    bytes::Write(body.subspan<8, 4>(), index);
+    body[12] = static_cast<std::uint8_t>(status);
+    bytes::Write(body.last<8>(), client_order_id);
+    return frame;
+}
+
+}  // namespace ome::protocol

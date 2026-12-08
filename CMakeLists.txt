@@ -7,7 +7,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 include(FetchContent)
-
 FetchContent_Declare(
     asio
     GIT_REPOSITORY https://github.com/chriskohlhoff/asio.git
@@ -15,35 +14,48 @@ FetchContent_Declare(
     GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(asio)
-set(ASIO_INCLUDE_DIR "${asio_SOURCE_DIR}/include" CACHE PATH "Asio include directory" FORCE)
 
-set(CROW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(CROW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(CROW_INSTALL OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(
-    Crow
-    GIT_REPOSITORY https://github.com/CrowCpp/Crow.git
-    GIT_TAG v1.3.5
-    GIT_SHALLOW TRUE
-)
-FetchContent_MakeAvailable(Crow)
+find_package(Threads REQUIRED)
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
 add_library(ome_core
-    src/api.cpp
-    src/sequencer.cpp
+    src/accounts.cpp
+    src/mock_engine.cpp
+    src/pipeline.cpp
+    src/protocol.cpp
+    src/security_log.cpp
+    src/wal.cpp
 )
 target_include_directories(ome_core PUBLIC include)
-target_link_libraries(ome_core PUBLIC Crow::Crow)
+target_link_libraries(ome_core PUBLIC Threads::Threads PRIVATE OpenSSL::Crypto)
 
-add_executable(ome_server src/main.cpp)
+add_executable(ome_server src/main.cpp src/gateway.cpp)
+target_include_directories(ome_server SYSTEM PRIVATE "${asio_SOURCE_DIR}/include")
+target_compile_definitions(ome_server PRIVATE ASIO_STANDALONE)
 target_link_libraries(ome_server PRIVATE ome_core)
-if(WIN32)
-    target_link_libraries(ome_server PRIVATE ws2_32 mswsock)
-endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(ome_tests tests/sequencer_tests.cpp)
-    target_link_libraries(ome_tests PRIVATE ome_core)
-    add_test(NAME ome_tests COMMAND ome_tests)
+    find_package(GTest CONFIG QUIET)
+    if(NOT GTest_FOUND)
+        FetchContent_Declare(
+            googletest
+            GIT_REPOSITORY https://github.com/google/googletest.git
+            GIT_TAG v1.15.2
+            GIT_SHALLOW TRUE
+        )
+        FetchContent_MakeAvailable(googletest)
+    endif()
+    add_executable(ome_tests tests/core_tests.cpp)
+    target_link_libraries(ome_tests PRIVATE ome_core GTest::gtest_main)
+    include(GoogleTest)
+    gtest_discover_tests(ome_tests)
+
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME ome_tcp_smoke
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tcp_smoke.py"
+                    $<TARGET_FILE:ome_server>)
+        set_tests_properties(ome_tcp_smoke PROPERTIES TIMEOUT 20)
+    endif()
 endif()

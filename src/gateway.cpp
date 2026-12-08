@@ -1,0 +1,330 @@
+#include "gateway.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <deque>
+#include <utility>
+
+namespace ome {
+
+using asio::ip::tcp;
+using namespace std::chrono_literals;
+
+class Gateway::Session : public std::enable_shared_from_this<Session> {
+public:
+    Session(Gateway& gateway, tcp::socket socket)
+        : gateway_(gateway), socket_(std::move(socket)), strand_(asio::make_strand(gateway.io_)),
+          login_timer_(gateway.io_) {}
+
+    void Start() {
+        asio::dispatch(strand_, [self = shared_from_this()] {
+            asio::error_code error;
+            self->socket_.set_option(tcp::no_delay(true), error);
+            if (error) {
+                self->Close();
+                return;
+            }
+            self->login_timer_.expires_after(5s);
+            self->login_timer_.async_wait(asio::bind_executor(self->strand_, [self](asio::error_code ec) {
+                if (!ec && !self->actor_) {
+                    self->Close();
+                }
+            }));
+            self->ReadHeader();
+        });
+    }
+
+    void Deliver(protocol::ReplyFrame frame) {
+        if (ReserveReply()) {
+            asio::post(strand_, [self = shared_from_this(), frame] {
+                self->EnqueueReserved(frame);
+            });
+        }
+    }
+
+    void EvictPendingLogin() {
+        asio::post(strand_, [self = shared_from_this()] {
+            self->Close();
+            auto* gateway = &self->gateway_;
+            asio::post(gateway->dispatcher_, [gateway] { gateway->Accept(); });
+        });
+    }
+
+private:
+    void ReadHeader() {
+        if (closing_ || close_after_write_) {
+            return;
+        }
+        asio::async_read(socket_, asio::buffer(header_), asio::bind_executor(strand_,
+            [self = shared_from_this()](asio::error_code error, std::size_t) {
+                if (error || self->closing_) {
+                    self->Close();
+                    return;
+                }
+                const auto header = protocol::DecodeHeader(self->header_);
+                if (!header || header->size > self->body_.size()) {
+                    self->Close();
+                    return;
+                }
+                self->ReadBody(*header);
+            }));
+    }
+
+    void ReadBody(protocol::Header header) {
+        if (header.size == 0) {
+            HandleFrame(header);
+            return;
+        }
+        asio::async_read(socket_, asio::buffer(body_.data(), header.size), asio::bind_executor(strand_,
+            [self = shared_from_this(), header](asio::error_code error, std::size_t) {
+                if (error || self->closing_) {
+                    self->Close();
+                    return;
+                }
+                self->HandleFrame(header);
+            }));
+    }
+
+    void HandleFrame(protocol::Header header) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - window_start_ >= 1s) {
+            window_start_ = now;
+            window_messages_ = 0;
+        }
+        ++window_messages_;
+        const auto body = std::span(body_).first(header.size);
+        if (window_messages_ <= messages_per_window) {
+            HandleRequest(header, body);
+        } else if (window_messages_ <= messages_per_window + 4) {
+            const auto payload = protocol::DecodeCommand(header, body);
+            Reply(Status::RateLimited, payload ? ClientOrderId(*payload) : 0);
+        } else {
+            Close();
+        }
+        ReadHeader();
+    }
+
+    void HandleRequest(protocol::Header header, std::span<const std::uint8_t> body) {
+        if (header.type == protocol::Type::Login) {
+            Login(body);
+            return;
+        }
+        if (!actor_) {
+            Reply(Status::NotAuthenticated);
+            return;
+        }
+        const auto payload = protocol::DecodeCommand(header, body);
+        if (!payload) {
+            Reply(Status::InvalidMessage);
+            return;
+        }
+        if (!IsAuthorized(actor_->role, *payload)) {
+            gateway_.security_log_.Forbidden(*actor_, header.type);
+            Reply(Status::Forbidden, ClientOrderId(*payload));
+            return;
+        }
+        if (!gateway_.pipeline_.Submit(Command{*actor_, *payload})) {
+            Reply(Status::Busy, ClientOrderId(*payload));
+        }
+    }
+
+    void Login(std::span<const std::uint8_t> body) {
+        if (actor_) {
+            Reply(Status::InvalidMessage);
+            return;
+        }
+        const auto login = protocol::DecodeLogin(body);
+        const auto actor = login ? gateway_.accounts_.Authenticate(*login) : std::nullopt;
+        if (!actor || !gateway_.Claim(actor->id, shared_from_this())) {
+            close_after_write_ = true;
+            Reply(Status::LoginFailed);
+            return;
+        }
+        actor_ = actor;
+        login_timer_.cancel();
+        Reply(Status::LoggedIn);
+    }
+
+    void Reply(Status status, std::uint64_t order_id = 0) {
+        if (ReserveReply()) {
+            EnqueueReserved(protocol::EncodeReply(0, 0, status, order_id));
+        }
+    }
+
+    bool ReserveReply() {
+        if (closing_) {
+            return false;
+        }
+        // Count posted frames as well as the actual write queue.
+        if (pending_replies_.fetch_add(1) < max_pending_replies) {
+            return true;
+        }
+        pending_replies_.fetch_sub(1);
+        if (!closing_.exchange(true)) {
+            asio::post(strand_, [self = shared_from_this()] {
+                self->gateway_.security_log_.SlowClient(self->actor_);
+                self->Close();
+            });
+        }
+        return false;
+    }
+
+    void EnqueueReserved(protocol::ReplyFrame frame) {
+        if (closing_) {
+            pending_replies_.fetch_sub(1);
+            return;
+        }
+        replies_.push_back(frame);
+        if (replies_.size() == 1) {
+            WriteReply();
+        }
+    }
+
+    void WriteReply() {
+        asio::async_write(socket_, asio::buffer(replies_.front()), asio::bind_executor(strand_,
+            [self = shared_from_this()](asio::error_code error, std::size_t) {
+                self->replies_.pop_front();
+                self->pending_replies_.fetch_sub(1);
+                if (error || self->closing_) {
+                    self->Close();
+                } else if (!self->replies_.empty()) {
+                    self->WriteReply();
+                } else if (self->close_after_write_) {
+                    self->Close();
+                }
+            }));
+    }
+
+    void Close() {
+        if (closed_) {
+            return;
+        }
+        closed_ = true;
+        closing_ = true;
+        login_timer_.cancel();
+        asio::error_code ignored;
+        socket_.close(ignored);
+        gateway_.Release(this, actor_);
+    }
+
+    static constexpr std::size_t messages_per_window = 1024;
+    static constexpr std::size_t max_pending_replies = 64;
+
+    Gateway& gateway_;
+    tcp::socket socket_;
+    asio::strand<asio::io_context::executor_type> strand_;
+    asio::steady_timer login_timer_;
+    std::optional<Actor> actor_;
+    protocol::HeaderBytes header_{};
+    std::array<std::uint8_t, protocol::login_size> body_{};
+    std::deque<protocol::ReplyFrame> replies_;
+    std::atomic<std::size_t> pending_replies_{0};
+    std::atomic<bool> closing_{false};
+    bool closed_ = false;
+    bool close_after_write_ = false;
+    std::chrono::steady_clock::time_point window_start_ = std::chrono::steady_clock::now();
+    std::size_t window_messages_ = 0;
+};
+
+Gateway::Gateway(asio::io_context& io, std::uint16_t port, const Accounts& accounts,
+                 Pipeline& pipeline, SecurityLog& security_log)
+    : io_(io), accounts_(accounts), pipeline_(pipeline), security_log_(security_log),
+      acceptor_(io, tcp::endpoint(asio::ip::address_v4::loopback(), port)),
+      dispatcher_(asio::make_strand(io)) {}
+
+std::uint16_t Gateway::Port() const {
+    return acceptor_.local_endpoint().port();
+}
+
+void Gateway::Start() {
+    asio::dispatch(dispatcher_, [this] { Accept(); });
+}
+
+void Gateway::Accept() {
+    acceptor_.async_accept(asio::bind_executor(dispatcher_, [this](asio::error_code error, tcp::socket socket) {
+        if (error == asio::error::operation_aborted) {
+            return;
+        }
+        if (error == asio::error::connection_aborted) {
+            Accept();
+            return;
+        }
+        if (error) {
+            throw asio::system_error(error, "accept");
+        }
+        auto session = std::make_shared<Session>(*this, std::move(socket));
+        std::shared_ptr<Session> evicted;
+        {
+            std::scoped_lock lock(sessions_mutex_);
+            if (pending_logins_.size() == max_pending_logins) {
+                evicted = std::move(pending_logins_.front());
+                pending_logins_.pop_front();
+            }
+            pending_logins_.push_back(session);
+        }
+        session->Start();
+        if (evicted) {
+            // Wait for the old socket to close before accepting another replacement.
+            evicted->EvictPendingLogin();
+        } else {
+            Accept();
+        }
+    }));
+}
+
+bool Gateway::Claim(std::uint64_t participant, const std::shared_ptr<Session>& session) {
+    std::scoped_lock lock(sessions_mutex_);
+    const auto pending = std::ranges::find(pending_logins_, session);
+    if (pending == pending_logins_.end() || sessions_.size() >= max_authenticated_sessions ||
+        !sessions_.try_emplace(participant, session).second) {
+        return false;
+    }
+    pending_logins_.erase(pending);
+    return true;
+}
+
+void Gateway::Release(const Session* session, const std::optional<Actor>& actor) {
+    std::scoped_lock lock(sessions_mutex_);
+    if (actor) {
+        sessions_.erase(actor->id);
+    } else {
+        std::erase_if(pending_logins_, [session](const auto& pending) {
+            return pending.get() == session;
+        });
+    }
+}
+
+std::shared_ptr<Gateway::Session> Gateway::Find(std::uint64_t participant) {
+    std::scoped_lock lock(sessions_mutex_);
+    const auto session = sessions_.find(participant);
+    return session == sessions_.end() ? nullptr : session->second.lock();
+}
+
+void Gateway::NotifyResults() {
+    if (!dispatch_scheduled_.exchange(true)) {
+        asio::post(dispatcher_, [this] { DispatchResults(); });
+    }
+}
+
+void Gateway::DispatchResults() {
+    for (std::size_t count = 0; count < 32; ++count) {
+        const auto result = pipeline_.NextResult();
+        if (!result) {
+            break;
+        }
+        std::uint32_t index = 0;
+        for (const auto& report : result->reports) {
+            if (const auto session = Find(report.recipient)) {
+                session->Deliver(protocol::EncodeReply(
+                    result->sequence, index, report.status, report.client_order_id));
+            }
+            ++index;
+        }
+    }
+    dispatch_scheduled_ = false;
+    if (pipeline_.HasResults()) {
+        NotifyResults();
+    }
+}
+
+}  // namespace ome
