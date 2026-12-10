@@ -13,7 +13,7 @@ import tempfile
 
 login_type, new_order_type, cancel_type, open_type, close_type = range(1, 6)
 logged_in, not_auth, forbidden = 1, 3, 4
-login_failed, mock_accepted, duplicate, order_not_found = 7, 8, 10, 11
+login_failed, accepted, duplicate, order_not_found = 7, 13, 10, 11
 
 
 def Frame(kind, payload=b""):
@@ -30,14 +30,18 @@ def ReadExact(connection, size):
     return data
 
 
-def ReadReply(connection):
-    assert struct.unpack("!BBH", ReadExact(connection, 4)) == (1, 128, 21)
-    return struct.unpack("!QIBQ", ReadExact(connection, 21))
+def ReadReport(connection, kind):
+    formats = {128: "", 129: "QIBQQQ", 130: "QIBQQQQQB", 131: "QIBQQQQB"}
+    layout = "!QIBQ" + formats[kind]
+    size = struct.calcsize(layout)
+    assert struct.unpack("!BBH", ReadExact(connection, 4)) == (1, kind, size)
+    return struct.unpack(layout, ReadExact(connection, size))
 
 
-def Expect(connection, sequence, status, order_id=0):
-    reply = ReadReply(connection)
-    assert reply == (sequence, 0, status, order_id), reply
+def Expect(connection, sequence, status, order_id=0, kind=128, index=0):
+    report = ReadReport(connection, kind)
+    assert report[:4] == (sequence, index, status, order_id), report
+    return report[4:]
 
 
 @contextlib.contextmanager
@@ -80,8 +84,8 @@ def SubmitBatch(connection, order_ids):
     ))
     sequences = []
     for order_id in order_ids:
-        sequence, index, status, returned_id = ReadReply(connection)
-        assert (index, status, returned_id) == (0, mock_accepted, order_id)
+        sequence, index, status, returned_id = ReadReport(connection, 129)[:4]
+        assert (index, status, returned_id) == (0, accepted, order_id)
         sequences.append(sequence)
     assert sequences == sorted(sequences)
     return sequences
@@ -97,7 +101,7 @@ def Main(executable):
             for account, (role, token) in enumerate(zip(roles, tokens), 1)
         ))
         order = Frame(new_order_type, struct.pack("!QIBBQQ", 42, 1, 1, 1, 100, 8))
-        ioc = Frame(new_order_type, struct.pack("!QIBBQQ", 43, 1, 2, 2, 100, 8))
+        ioc = Frame(new_order_type, struct.pack("!QIBBQQ", 43, 1, 2, 2, 99, 3))
         cancel = Frame(cancel_type, struct.pack("!Q", 42))
 
         with Server(executable, wal, accounts, 2) as (process, port), contextlib.ExitStack() as stack:
@@ -117,19 +121,22 @@ def Main(executable):
             Expect(admin, 0, forbidden, 42)
             Expect(admin, 0, forbidden, 42)
             admin.sendall(Frame(open_type))
-            Expect(admin, 1, mock_accepted)
+            Expect(admin, 1, accepted)
             alice.sendall(Frame(close_type))
             Expect(alice, 0, forbidden)
 
-            # One request split across writes, followed immediately by another request.
+            # One request split across writes.
             alice.sendall(order[:2])
-            alice.sendall(order[2:] + ioc)
-            Expect(alice, 2, mock_accepted, 42)
-            Expect(alice, 3, mock_accepted, 43)
+            alice.sendall(order[2:])
+            Expect(alice, 2, accepted, 42, 129)
+            bob.sendall(ioc)
+            assert Expect(alice, 3, accepted, 42, 130) == (1, 1, 1, 100, 8, 5, 100, 3, 0)
+            assert Expect(bob, 3, accepted, 43, 130, 1) == (2, 1, 2, 99, 3, 0, 100, 3, 1)
             bob.sendall(cancel)
             Expect(bob, 4, order_not_found, 42)
-            bob.sendall(order)
-            Expect(bob, 5, mock_accepted, 42)
+            bob_order = Frame(new_order_type, struct.pack("!QIBBQQ", 44, 1, 1, 1, 100, 8))
+            bob.sendall(bob_order)
+            Expect(bob, 5, accepted, 44, 129)
             assert not select.select([alice, admin], [], [], 0.05)[0], "report leaked to another session"
 
             order_ids = range(100, 124)
@@ -150,11 +157,11 @@ def Main(executable):
             alice.sendall(order)
             Expect(alice, last_sequence + 1, duplicate, 42)
             alice.sendall(cancel)
-            Expect(alice, last_sequence + 2, mock_accepted, 42)
-            bob.sendall(cancel)
-            Expect(bob, last_sequence + 3, mock_accepted, 42)
+            assert Expect(alice, last_sequence + 2, accepted, 42, 131)[-2:] == (5, 0)
+            bob.sendall(Frame(cancel_type, struct.pack("!Q", 44)))
+            Expect(bob, last_sequence + 3, accepted, 44, 131)
             admin.sendall(Frame(close_type))
-            Expect(admin, last_sequence + 4, mock_accepted)
+            Expect(admin, last_sequence + 4, accepted)
 
         with Server(executable, wal, accounts, 2) as (process, port), contextlib.ExitStack() as stack:
             for _ in range(16):
@@ -171,7 +178,7 @@ def Main(executable):
 
             admin = Login(stack, port, 1, tokens[0])
             admin.sendall(Frame(open_type))
-            Expect(admin, last_sequence + 5, mock_accepted)
+            Expect(admin, last_sequence + 5, accepted)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 #include "gateway.hpp"
-#include "ome/mock_engine.hpp"
+#include "ome/matching_engine.hpp"
 
 #include <atomic>
 #include <charconv>
@@ -24,10 +24,11 @@ unsigned ParseNumber(std::string_view value, unsigned min, unsigned max, const c
     return number;
 }
 
-int Serve(std::uint16_t port, const char* journal, const char* accounts_path, unsigned network_threads) {
+int Serve(std::uint16_t port, const char* journal, const char* accounts_path, unsigned network_threads,
+          const ome::TradingRules& rules) {
     const ome::Accounts accounts(accounts_path);
-    ome::MockEngine engine;
-    ome::Pipeline pipeline(engine, journal);
+    ome::MatchingEngine engine(rules);
+    ome::Pipeline pipeline(engine, journal, rules.ReplayKey());
     ome::SecurityLog security_log;
     asio::io_context io;
     ome::Gateway gateway(io, port, accounts, pipeline, security_log);
@@ -63,7 +64,7 @@ int Serve(std::uint16_t port, const char* journal, const char* accounts_path, un
     std::vector<std::jthread> workers;
     workers.reserve(network_threads + 2);
     gateway.Start();
-    std::cout << "Stakan (mock engine) listening on 127.0.0.1:" << gateway.Port() << std::endl;
+    std::cout << "Stakan listening on 127.0.0.1:" << gateway.Port() << std::endl;
     try {
         workers.emplace_back([&] { guarded([&] { pipeline.RunSequencer(); }); });
         workers.emplace_back([&] {
@@ -96,14 +97,15 @@ int Serve(std::uint16_t port, const char* journal, const char* accounts_path, un
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 4 && argc != 5) {
-        std::cerr << "Usage: ome_server <port> <wal-file> <accounts-file> [network-threads]\n";
+    if (argc < 4 || argc > 6) {
+        std::cerr << "Usage: ome_server <port> <wal-file> <accounts-file> [network-threads [trading-rules-file]]\n";
         return 2;
     }
     try {
         const auto port = static_cast<std::uint16_t>(ParseNumber(argv[1], 0, 65535, "invalid port"));
-        const auto workers = argc == 5 ? ParseNumber(argv[4], 1, 16, "invalid worker count") : 2;
-        return Serve(port, argv[2], argv[3], workers);
+        const auto workers = argc >= 5 ? ParseNumber(argv[4], 1, 16, "invalid worker count") : 2;
+        const auto rules = argc == 6 ? ome::TradingRules::Load(argv[5]) : ome::TradingRules{};
+        return Serve(port, argv[2], argv[3], workers, rules);
     } catch (const std::exception& error) {
         std::cerr << "Stakan: " << error.what() << '\n';
         return 1;

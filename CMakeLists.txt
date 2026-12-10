@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 
 project(order_matching_engine VERSION 0.1.0 LANGUAGES CXX)
 
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -20,6 +21,7 @@ find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
 add_library(ome_core
     src/accounts.cpp
+    src/matching_engine.cpp
     src/mock_engine.cpp
     src/pipeline.cpp
     src/protocol.cpp
@@ -49,7 +51,7 @@ if(BUILD_TESTING)
         )
         FetchContent_MakeAvailable(googletest)
     endif()
-    add_executable(ome_tests tests/core_tests.cpp)
+    add_executable(ome_tests tests/core_tests.cpp tests/matching_tests.cpp)
     target_link_libraries(ome_tests PRIVATE ome_gateway GTest::gtest_main)
     include(GoogleTest)
     gtest_discover_tests(ome_tests PROPERTIES TIMEOUT 20)

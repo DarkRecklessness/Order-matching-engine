@@ -57,6 +57,8 @@ enum class Status : std::uint8_t {
     OrderNotFound = 11,
     OrderLimit = 12,
     Accepted = 13,
+    PriceOutsideCorridor = 14,
+    QuantityLimit = 15,
 };
 
 enum class LiquidityRole : std::uint8_t { Maker = 0, Taker = 1 };

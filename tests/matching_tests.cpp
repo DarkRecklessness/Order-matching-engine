@@ -1,0 +1,112 @@
+#include <gtest/gtest.h>
+
+#include <limits>
+
+#include "ome/matching_engine.hpp"
+
+namespace ome {
+namespace {
+
+class Session {
+public:
+    explicit Session(TradingRules rules = {}) : engine(std::move(rules)) { Admin(OpenTrading{}); }
+
+    std::vector<Report> Trade(std::uint64_t owner, CommandPayload command) {
+        return engine.Apply({++sequence, 0, {{owner, Role::Trader}, command}});
+    }
+    std::vector<Report> Admin(CommandPayload command) {
+        return engine.Apply({++sequence, 0, {{1, Role::Admin}, command}});
+    }
+    MatchingEngine engine;
+    std::uint64_t sequence = 0;
+};
+
+NewOrder Limit(std::uint64_t id, Side side, std::uint64_t price, std::uint64_t quantity) {
+    return {id, 1, side, OrderMode::Limit, price, quantity};
+}
+
+TEST(MatchingEngine, SweepsBestPricesAndFifoBeforeRestingLimitRemainder) {
+    for (const auto side : {Side::Buy, Side::Sell}) {
+        Session session;
+        const bool buying = side == Side::Buy;
+        const auto passive = buying ? Side::Sell : Side::Buy;
+        const auto best = buying ? 99u : 101u;
+        session.Trade(2, Limit(10, passive, 100, 2));
+        session.Trade(3, Limit(10, passive, best, 3));
+        session.Trade(4, Limit(10, passive, best, 4));
+        const auto reports = session.Trade(5, Limit(1, side, 100, 10));
+        ASSERT_EQ(reports.size(), 7u);
+        EXPECT_EQ(reports[0].recipient, 3u);
+        EXPECT_EQ(reports[2].recipient, 4u);
+        EXPECT_EQ(reports[4].recipient, 2u);
+        for (const auto index : {0, 2, 4}) {
+            const auto& maker = std::get<OrderExecution>(reports[index].event);
+            const auto& taker = std::get<OrderExecution>(reports[index + 1].event);
+            EXPECT_EQ(maker.order.remaining_quantity, 0u);
+            EXPECT_EQ(maker.execution_quantity, taker.execution_quantity);
+            EXPECT_EQ(taker.execution_price_ticks, index == 4 ? 100u : best);
+        }
+        EXPECT_EQ(std::get<OrderAccepted>(reports.back().event).order.remaining_quantity, 1u);
+        EXPECT_EQ(session.Trade(3, CancelOrder{1})[0].status, Status::OrderNotFound);
+        const auto cancelled = session.Trade(5, CancelOrder{1});
+        EXPECT_EQ(std::get<OrderCancelled>(cancelled[0].event).cancelled_quantity, 1u);
+    }
+}
+
+TEST(MatchingEngine, ChecksLimitsBeforeMatchingAndConsumesOnlyAdmittedIds) {
+    TradingRules rules;
+    rules.min_price = 90;
+    rules.max_price = 110;
+    rules.max_quantity = 10;
+    rules.max_open = 1;
+    Session session(rules);
+    EXPECT_EQ(session.Trade(2, Limit(1, Side::Buy, 89, 10))[0].status, Status::PriceOutsideCorridor);
+    EXPECT_EQ(session.Trade(2, Limit(1, Side::Buy, 90, 11))[0].status, Status::QuantityLimit);
+    EXPECT_EQ(session.Trade(2, Limit(1, Side::Buy, 90, 10))[0].status, Status::Accepted);
+    EXPECT_EQ(session.Trade(3, Limit(1, Side::Sell, 110, 11))[0].status, Status::QuantityLimit);
+    EXPECT_EQ(session.Trade(3, Limit(1, Side::Sell, 110, 1))[0].status, Status::Accepted);
+    EXPECT_EQ(session.Trade(2, Limit(2, Side::Buy, 110, 1))[0].status, Status::OrderLimit);
+    session.Trade(2, CancelOrder{1});
+    EXPECT_EQ(session.Trade(2, Limit(1, Side::Buy, 110, 1))[0].status, Status::DuplicateOrder);
+    EXPECT_EQ(session.Trade(2, Limit(2, Side::Buy, 110, 1)).size(), 2u);
+}
+
+TEST(MatchingEngine, RejectsOverflowWithoutChangingLevelOrLosingPriority) {
+    TradingRules rules;
+    rules.max_quantity = std::numeric_limits<std::uint64_t>::max();
+    Session session(rules);
+    const auto qty = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+    EXPECT_EQ(session.Trade(2, Limit(1, Side::Buy, 3, qty))[0].status, Status::QuantityLimit);
+    session.Trade(2, Limit(1, Side::Buy, 1, qty));
+    session.Trade(2, Limit(2, Side::Buy, 1, qty));
+    EXPECT_EQ(session.Trade(2, Limit(3, Side::Buy, 1, 2))[0].status, Status::QuantityLimit);
+    EXPECT_EQ(session.Trade(2, Limit(3, Side::Buy, 1, 1))[0].status, Status::Accepted);
+    const auto fills = session.Trade(3, Limit(1, Side::Sell, 1, qty));
+    ASSERT_EQ(fills.size(), 2u);
+    EXPECT_EQ(fills[0].client_order_id, 1u);
+}
+
+TEST(MatchingEngine, CloseReportsAreDeterministicAndIdsSurviveReopen) {
+    Session session;
+    session.Trade(2, Limit(1, Side::Sell, 102, 4));
+    session.Trade(3, Limit(1, Side::Buy, 99, 2));
+    session.Trade(4, Limit(1, Side::Sell, 101, 3));
+    const auto reports = session.Admin(CloseTrading{});
+    ASSERT_EQ(reports.size(), 4u);
+    EXPECT_EQ(reports[1].recipient, 3u);
+    EXPECT_EQ(reports[2].recipient, 4u);
+    EXPECT_EQ(reports[3].recipient, 2u);
+    EXPECT_EQ(std::get<OrderCancelled>(reports[2].event).reason, CancelReason::TradingClosed);
+    EXPECT_EQ(session.Trade(2, Limit(2, Side::Sell, 102, 4))[0].status, Status::TradingClosed);
+    session.Admin(OpenTrading{});
+    EXPECT_EQ(session.Trade(2, Limit(1, Side::Sell, 102, 4))[0].status, Status::DuplicateOrder);
+    auto ioc = Limit(2, Side::Sell, 1, 4);
+    ioc.mode = OrderMode::Ioc;
+    const auto empty = session.Trade(2, ioc);
+    ASSERT_EQ(empty.size(), 1u);
+    EXPECT_EQ(std::get<OrderCancelled>(empty[0].event).cancelled_quantity, 4u);
+    EXPECT_EQ(session.Trade(2, CancelOrder{2})[0].status, Status::OrderNotFound);
+}
+
+}  // namespace
+}  // namespace ome

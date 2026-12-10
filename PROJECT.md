@@ -211,5 +211,5 @@
 Исходники, тесты и [инструкция запуска прототипа](https://github.com/DarkRecklessness/Order-matching-engine/blob/136ae6a143626a9c93f14de737b197a1912ca15a/docs/API.md)
 доступны в истории репозитория.
 
-В текущей версии есть бинарный TCP Gateway, sequencer, WAL и мок ядра. Сделки пока не исполняются.
+В текущей версии есть бинарный TCP Gateway, sequencer, WAL и ядро для одного инструмента: `LIMIT`, `IOC`, отмена, приватные отчёты и восстановление стакана.
 Сборка, запуск и проверка каркаса описаны в [docs/FOUNDATION.md](docs/FOUNDATION.md).

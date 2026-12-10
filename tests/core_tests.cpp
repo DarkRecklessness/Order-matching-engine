@@ -3,6 +3,7 @@
 #include "ome/accounts.hpp"
 #include "ome/bounded_queue.hpp"
 #include "ome/mock_engine.hpp"
+#include "ome/matching_engine.hpp"
 #include "ome/pipeline.hpp"
 #include "ome/protocol.hpp"
 #include "ome/security_log.hpp"
@@ -113,7 +114,8 @@ TEST(Gateway, DeliversOrderEventsOverTcpToTheirOwners) {
     const std::string digest = "66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925";
     std::ofstream(path) << alice.id << " trader " << digest << '\n' << bob.id << " trader " << digest << '\n';
     const Accounts accounts(path);
-    PartialFillEngine engine;
+    MatchingEngine engine;
+    engine.Apply({0, 0, {admin, OpenTrading{}}});
     Pipeline pipeline(engine, directory.path / "commands.wal");
     SecurityLog log;
     asio::io_context io;
@@ -166,7 +168,7 @@ TEST(Gateway, DeliversOrderEventsOverTcpToTheirOwners) {
     EXPECT_EQ(bytes::Read<std::uint64_t>(first.first<8>()), 1u);
     EXPECT_EQ(first[12], 13);
     EXPECT_EQ(bytes::Read<std::uint64_t>(first.subspan<13, 8>()), 17u);
-    EXPECT_EQ(bytes::Read<std::uint64_t>(first.subspan<21, 8>()), 10u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(first.subspan<21, 8>()), 1u);
     EXPECT_EQ(bytes::Read<std::uint32_t>(first.subspan<29, 4>()), 1u);
     EXPECT_EQ(first[33], 2);
     EXPECT_EQ(bytes::Read<std::uint64_t>(first.subspan<34, 8>()), 98u);
@@ -322,6 +324,24 @@ TEST(MockEngine, IocAndClosedSessionLeaveNoActiveOrders) {
     EXPECT_EQ(Apply(engine, alice, CancelOrder{43}), Status::OrderNotFound);
     EXPECT_EQ(Apply(engine, admin, CloseTrading{}), Status::MockAccepted);
     EXPECT_EQ(Apply(engine, alice, CancelOrder{42}), Status::OrderNotFound);
+}
+
+TEST(Wal, MatchingReplayRequiresSameRulesAndRejectsLegacyMockJournal) {
+    TemporaryDirectory directory;
+    const auto path = directory.path / "commands.wal";
+    const auto config = directory.path / "rules";
+    std::ofstream(config) << "90 110 100 10\n";
+    auto rules = TradingRules::Load(config);
+    EXPECT_EQ(rules.max_quantity, 100u);
+    { Wal journal(path, rules.ReplayKey()); }
+    { Wal reopened(path, TradingRules::Load(config).ReplayKey()); }
+    ++rules.max_quantity;
+    EXPECT_THROW(Wal(path, rules.ReplayKey()), std::runtime_error);
+    const auto legacy = directory.path / "mock.wal";
+    { Wal journal(legacy); }
+    EXPECT_THROW(Wal(legacy, rules.ReplayKey()), std::runtime_error);
+    std::ofstream(config) << "90 110 100 10\n2 5 1\n";
+    EXPECT_THROW(TradingRules::Load(config), std::runtime_error);
 }
 
 TEST(Wal, ReplaysDurableCommandsAndContinuesSequence) {

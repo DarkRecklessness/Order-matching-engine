@@ -3,6 +3,8 @@
 #include "ome/bytes.hpp"
 #include "ome/protocol.hpp"
 
+#include <openssl/sha.h>
+
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -147,7 +149,16 @@ SequencedCommand Decode(const Record& record, std::uint64_t expected) {
 
 }  // namespace
 
-Wal::Wal(const std::filesystem::path& path) {
+Wal::Wal(const std::filesystem::path& path, std::string_view replay_key) {
+    std::vector<std::uint8_t> expected(file_header.begin(), file_header.end());
+    if (!replay_key.empty()) {
+        expected[6] = 2;
+        std::array<unsigned char, SHA256_DIGEST_LENGTH> digest{};
+        if (!SHA256(reinterpret_cast<const unsigned char*>(replay_key.data()), replay_key.size(), digest.data()))
+            throw std::runtime_error("cannot hash trading rules");
+        expected.insert(expected.end(), digest.begin(), digest.end());
+    }
+    header_size_ = expected.size();
     fd_ = ::open(path.c_str(), O_RDWR | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
     if (fd_ < 0) {
         ThrowIoError("open WAL");
@@ -157,13 +168,14 @@ Wal::Wal(const std::filesystem::path& path) {
             ThrowIoError("lock WAL");
         }
         if (FileSize(fd_) == 0) {
-            WriteAll(fd_, file_header);
+            WriteAll(fd_, expected);
             SyncData(fd_);
         } else {
-            auto header = file_header;
+            std::vector<std::uint8_t> header(header_size_);
+            if (FileSize(fd_) < static_cast<off_t>(header_size_)) throw std::runtime_error("incompatible WAL header");
             ReadAt(fd_, 0, header);
-            if (header != file_header) {
-                throw std::runtime_error("unsupported WAL format");
+            if (header != expected) {
+                throw std::runtime_error("incompatible WAL format or trading rules");
             }
         }
         SyncDirectory(path);
@@ -182,7 +194,7 @@ std::uint64_t Wal::Replay(Engine& engine) {
         throw std::logic_error("WAL already replayed");
     }
     const auto size = FileSize(fd_);
-    auto offset = static_cast<off_t>(file_header.size());
+    auto offset = static_cast<off_t>(header_size_);
     while (size - offset >= static_cast<off_t>(record_size)) {
         Record record{};
         ReadAt(fd_, offset, record);
