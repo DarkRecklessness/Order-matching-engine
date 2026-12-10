@@ -1,6 +1,7 @@
 #include "ome/accounts.hpp"
 #include "ome/bounded_queue.hpp"
 #include "ome/mock_engine.hpp"
+#include "ome/pipeline.hpp"
 #include "ome/protocol.hpp"
 #include "ome/security_log.hpp"
 #include "ome/wal.hpp"
@@ -12,6 +13,7 @@
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 
 namespace ome {
 namespace {
@@ -41,6 +43,58 @@ public:
 
 Status Apply(MockEngine& engine, Actor actor, CommandPayload command) {
     return engine.Apply({1, 0, {actor, command}}).at(0).status;
+}
+
+TEST(Pipeline, PreservesOrderedPrivateReportsFromEngine) {
+    class PartialFillEngine final : public Engine {
+    public:
+        std::vector<Report> Apply(const SequencedCommand& command) override {
+            // Five lots of the incoming eight-lot IOC trade; the rest expires.
+            const ReportedOrder maker{10, 1, Side::Sell, 98, 5, 0};
+            ReportedOrder taker{11, 1, Side::Buy, 100, 8, 3};
+            const auto actor = command.command.actor.id;
+            const auto id = ClientOrderId(command.command.payload);
+            std::vector<Report> reports{
+                {alice.id, Status::Accepted, 17, OrderExecution{maker, 98, 5, LiquidityRole::Maker}},
+                {actor, Status::Accepted, id, OrderExecution{taker, 98, 5, LiquidityRole::Taker}},
+            };
+            taker.remaining_quantity = 0;
+            reports.push_back({actor, Status::Accepted, id,
+                               OrderCancelled{taker, 3, CancelReason::IocRemainder}});
+            return reports;
+        }
+    } engine;
+
+    TemporaryDirectory temporary;
+    Pipeline pipeline(engine, temporary.path / "commands.wal");
+    auto ioc = order;
+    ioc.mode = OrderMode::Ioc;
+    ASSERT_TRUE(pipeline.Submit({bob, ioc}));
+    std::jthread sequencer([&] { pipeline.RunSequencer(); });
+    pipeline.RunEngine([&] { pipeline.Stop(); });
+
+    const auto result = pipeline.NextResult();
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->sequence, 1u);
+    ASSERT_EQ(result->reports.size(), 3u);
+    const auto& reports = result->reports;
+    EXPECT_EQ(reports[0].recipient, alice.id);
+    EXPECT_EQ(reports[0].client_order_id, 17u);
+    const auto& maker = std::get<OrderExecution>(reports[0].event);
+    EXPECT_EQ(maker.liquidity_role, LiquidityRole::Maker);
+    EXPECT_EQ(maker.order.remaining_quantity, 0u);
+    EXPECT_EQ(reports[1].recipient, bob.id);
+    EXPECT_EQ(reports[1].client_order_id, ioc.client_order_id);
+    const auto& taker = std::get<OrderExecution>(reports[1].event);
+    EXPECT_EQ(taker.liquidity_role, LiquidityRole::Taker);
+    EXPECT_EQ(taker.execution_price_ticks, 98u);
+    EXPECT_EQ(taker.execution_quantity, 5u);
+    EXPECT_EQ(taker.order.remaining_quantity, 3u);
+    EXPECT_EQ(reports[2].recipient, bob.id);
+    const auto& cancel = std::get<OrderCancelled>(reports[2].event);
+    EXPECT_EQ(cancel.reason, CancelReason::IocRemainder);
+    EXPECT_EQ(cancel.cancelled_quantity, 3u);
+    EXPECT_EQ(cancel.order.remaining_quantity, 0u);
 }
 
 TEST(Protocol, CommandRoundTripUsesBigEndian) {

@@ -56,13 +56,46 @@ enum class Status : std::uint8_t {
     DuplicateOrder = 10,
     OrderNotFound = 11,
     OrderLimit = 12,
+    Accepted = 13,
 };
 
-// Тут, когда размокаем ядро, Report должен нормально писать, что было 5 штук из 8 продано и тд
+enum class LiquidityRole : std::uint8_t { Maker, Taker };
+enum class CancelReason : std::uint8_t { UserRequest, IocRemainder, TradingClosed };
+
+// State of the recipient's order immediately after this event.
+struct ReportedOrder {
+    std::uint64_t exchange_order_id;
+    std::uint32_t instrument_id;
+    Side side;
+    std::uint64_t limit_price_ticks;
+    std::uint64_t original_quantity;
+    std::uint64_t remaining_quantity;
+};
+
+struct OrderAccepted {
+    ReportedOrder order;
+};
+
+struct OrderExecution {
+    ReportedOrder order;
+    std::uint64_t execution_price_ticks;
+    std::uint64_t execution_quantity;  // This fill only, not the cumulative quantity.
+    LiquidityRole liquidity_role;
+};
+
+struct OrderCancelled {
+    ReportedOrder order;
+    std::uint64_t cancelled_quantity;
+    CancelReason reason;
+};
+
 struct Report {
     std::uint64_t recipient;
     Status status;
     std::uint64_t client_order_id;
+    // Status-only for command acknowledgements and rejections. Successful order
+    // events use Status::Accepted and carry only the recipient's order details.
+    std::variant<std::monostate, OrderAccepted, OrderExecution, OrderCancelled> event{};
 };
 
 struct CommandResult {
