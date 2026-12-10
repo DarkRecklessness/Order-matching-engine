@@ -1,3 +1,5 @@
+#include "../src/gateway.hpp"
+#include "ome/bytes.hpp"
 #include "ome/accounts.hpp"
 #include "ome/bounded_queue.hpp"
 #include "ome/mock_engine.hpp"
@@ -45,26 +47,34 @@ Status Apply(MockEngine& engine, Actor actor, CommandPayload command) {
     return engine.Apply({1, 0, {actor, command}}).at(0).status;
 }
 
-TEST(Pipeline, PreservesOrderedPrivateReportsFromEngine) {
-    class PartialFillEngine final : public Engine {
-    public:
-        std::vector<Report> Apply(const SequencedCommand& command) override {
-            // Five lots of the incoming eight-lot IOC trade; the rest expires.
-            const ReportedOrder maker{10, 1, Side::Sell, 98, 5, 0};
-            ReportedOrder taker{11, 1, Side::Buy, 100, 8, 3};
-            const auto actor = command.command.actor.id;
-            const auto id = ClientOrderId(command.command.payload);
-            std::vector<Report> reports{
-                {alice.id, Status::Accepted, 17, OrderExecution{maker, 98, 5, LiquidityRole::Maker}},
-                {actor, Status::Accepted, id, OrderExecution{taker, 98, 5, LiquidityRole::Taker}},
-            };
-            taker.remaining_quantity = 0;
-            reports.push_back({actor, Status::Accepted, id,
-                               OrderCancelled{taker, 3, CancelReason::IocRemainder}});
-            return reports;
+class PartialFillEngine final : public Engine {
+public:
+    std::vector<Report> Apply(const SequencedCommand& command) override {
+        const auto& request = std::get<NewOrder>(command.command.payload);
+        if (request.mode == OrderMode::Limit) {
+            const ReportedOrder resting{10, request.instrument_id, request.side, request.price_ticks,
+                                        request.quantity, request.quantity};
+            return {{command.command.actor.id, Status::Accepted, request.client_order_id,
+                     OrderAccepted{resting}}};
         }
-    } engine;
+        // Five lots of the incoming eight-lot IOC trade; the rest expires.
+        const ReportedOrder maker{10, 1, Side::Sell, 98, 5, 0};
+        ReportedOrder taker{11, 1, Side::Buy, 100, 8, 3};
+        const auto actor = command.command.actor.id;
+        const auto id = ClientOrderId(command.command.payload);
+        std::vector<Report> reports{
+            {alice.id, Status::Accepted, 17, OrderExecution{maker, 98, 5, LiquidityRole::Maker}},
+            {actor, Status::Accepted, id, OrderExecution{taker, 98, 5, LiquidityRole::Taker}},
+        };
+        taker.remaining_quantity = 0;
+        reports.push_back({actor, Status::Accepted, id,
+                           OrderCancelled{taker, 3, CancelReason::IocRemainder}});
+        return reports;
+    }
+};
 
+TEST(Pipeline, PreservesOrderedPrivateReportsFromEngine) {
+    PartialFillEngine engine;
     TemporaryDirectory temporary;
     Pipeline pipeline(engine, temporary.path / "commands.wal");
     auto ioc = order;
@@ -97,6 +107,95 @@ TEST(Pipeline, PreservesOrderedPrivateReportsFromEngine) {
     EXPECT_EQ(cancel.order.remaining_quantity, 0u);
 }
 
+TEST(Gateway, DeliversOrderEventsOverTcpToTheirOwners) {
+    TemporaryDirectory directory;
+    const auto path = directory.path / "accounts";
+    const std::string digest = "66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925";
+    std::ofstream(path) << alice.id << " trader " << digest << '\n' << bob.id << " trader " << digest << '\n';
+    const Accounts accounts(path);
+    PartialFillEngine engine;
+    Pipeline pipeline(engine, directory.path / "commands.wal");
+    SecurityLog log;
+    asio::io_context io;
+    Gateway gateway(io, 0, accounts, pipeline, log);
+    gateway.Start();
+    std::jthread network([&](std::stop_token token) {
+        std::stop_callback stop(token, [&] { io.stop(); });
+        io.run();
+    });
+    std::jthread sequencer([&] { pipeline.RunSequencer(); });
+    std::jthread executor([&](std::stop_token token) {
+        std::stop_callback stop(token, [&] { pipeline.Stop(); });
+        pipeline.RunEngine([&] { gateway.NotifyResults(); });
+    });
+
+    using asio::ip::tcp;
+    asio::io_context client_io;
+    const tcp::endpoint endpoint(asio::ip::address_v4::loopback(), gateway.Port());
+    const auto login = [&](Actor actor) {
+        tcp::socket socket(client_io);
+        socket.connect(endpoint);
+        std::array<std::uint8_t, 44> request{1, 1, 0, 40};
+        bytes::Write(std::span(request).subspan<4, 8>(), actor.id);
+        asio::write(socket, asio::buffer(request));
+        std::array<std::uint8_t, 25> reply;
+        asio::read(socket, asio::buffer(reply));
+        EXPECT_EQ(reply[1], 128);
+        EXPECT_EQ(reply[16], static_cast<std::uint8_t>(Status::LoggedIn));
+        return socket;
+    };
+    auto maker_socket = login(alice);
+    auto taker_socket = login(bob);
+    const auto submit = [](tcp::socket& socket, const NewOrder& request) {
+        const auto frame = protocol::EncodeCommand(request);
+        asio::write(socket, asio::buffer(frame.header));
+        asio::write(socket, asio::buffer(frame.body));
+    };
+    const auto read_event = [](tcp::socket& socket, std::uint8_t type, std::uint16_t size) {
+        protocol::HeaderBytes header;
+        asio::read(socket, asio::buffer(header));
+        EXPECT_EQ(header, (protocol::HeaderBytes{1, type, 0, static_cast<std::uint8_t>(size)}));
+        std::vector<std::uint8_t> body(bytes::Read<std::uint16_t>(std::span(header).last<2>()));
+        asio::read(socket, asio::buffer(body));
+        return body;
+    };
+    submit(maker_socket, {17, 1, Side::Sell, OrderMode::Limit, 98, 5});
+    const auto accepted = read_event(maker_socket, 129, 58);
+    ASSERT_EQ(accepted.size(), 58u);
+    const auto first = std::span(accepted);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(first.first<8>()), 1u);
+    EXPECT_EQ(first[12], 13);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(first.subspan<13, 8>()), 17u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(first.subspan<21, 8>()), 10u);
+    EXPECT_EQ(bytes::Read<std::uint32_t>(first.subspan<29, 4>()), 1u);
+    EXPECT_EQ(first[33], 2);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(first.subspan<34, 8>()), 98u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(first.subspan<42, 8>()), 5u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(first.last<8>()), 5u);
+
+    submit(taker_socket, {42, 1, Side::Buy, OrderMode::Ioc, 100, 8});
+    const auto maker = read_event(maker_socket, 130, 75);
+    const auto taker = read_event(taker_socket, 130, 75);
+    ASSERT_EQ(maker.size(), 75u);
+    ASSERT_EQ(taker.size(), 75u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(std::span(maker).subspan<13, 8>()), 17u);
+    EXPECT_EQ(maker.back(), 0);
+    const auto fill = std::span(taker);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(fill.first<8>()), 2u);
+    EXPECT_EQ(bytes::Read<std::uint32_t>(fill.subspan<8, 4>()), 1u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(fill.subspan<13, 8>()), 42u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(fill.subspan<50, 8>()), 3u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(fill.subspan<58, 8>()), 98u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(fill.subspan<66, 8>()), 5u);
+    EXPECT_EQ(taker.back(), 1);
+    const auto cancelled = read_event(taker_socket, 131, 67);
+    ASSERT_EQ(cancelled.size(), 67u);
+    EXPECT_EQ(bytes::Read<std::uint32_t>(std::span(cancelled).subspan<8, 4>()), 2u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(std::span(cancelled).subspan<50, 8>()), 0u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(std::span(cancelled).subspan<58, 8>()), 3u);
+    EXPECT_EQ(cancelled.back(), 1);
+}
+
 TEST(Protocol, CommandRoundTripUsesBigEndian) {
     const auto frame = protocol::EncodeCommand(order);
     EXPECT_EQ(frame.header, (protocol::HeaderBytes{1, 2, 0, 30}));
@@ -119,6 +218,9 @@ TEST(Protocol, RejectsInvalidHeadersAndBodies) {
     EXPECT_FALSE(protocol::DecodeHeader({1, 99, 0, 0}));
     EXPECT_FALSE(protocol::DecodeHeader({1, 2, 1, 0}));
     EXPECT_FALSE(protocol::DecodeHeader({1, 128, 0, 21}));
+    EXPECT_FALSE(protocol::DecodeHeader({1, 129, 0, 58}));
+    EXPECT_FALSE(protocol::DecodeHeader({1, 130, 0, 75}));
+    EXPECT_FALSE(protocol::DecodeHeader({1, 131, 0, 67}));
     auto invalid = order;
     invalid.side = static_cast<Side>(99);
     EXPECT_FALSE(protocol::DecodeCommand({protocol::Type::NewOrder, 30},

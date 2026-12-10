@@ -181,7 +181,7 @@ private:
     }
 
     void WriteReply() {
-        asio::async_write(socket_, asio::buffer(replies_.front()), asio::bind_executor(strand_,
+        asio::async_write(socket_, asio::buffer(replies_.front().bytes.data(), replies_.front().size), asio::bind_executor(strand_,
             [self = shared_from_this()](asio::error_code error, std::size_t) {
                 self->replies_.pop_front();
                 self->pending_replies_.fetch_sub(1);
@@ -315,8 +315,7 @@ void Gateway::DispatchResults() {
         std::uint32_t index = 0;
         for (const auto& report : result->reports) {
             if (const auto session = Find(report.recipient)) {
-                session->Deliver(protocol::EncodeReply(
-                    result->sequence, index, report.status, report.client_order_id));
+                session->Deliver(protocol::EncodeReport(result->sequence, index, report));
             }
             ++index;
         }

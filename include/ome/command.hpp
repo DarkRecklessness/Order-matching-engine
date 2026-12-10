@@ -59,8 +59,8 @@ enum class Status : std::uint8_t {
     Accepted = 13,
 };
 
-enum class LiquidityRole : std::uint8_t { Maker, Taker };
-enum class CancelReason : std::uint8_t { UserRequest, IocRemainder, TradingClosed };
+enum class LiquidityRole : std::uint8_t { Maker = 0, Taker = 1 };
+enum class CancelReason : std::uint8_t { UserRequest = 0, IocRemainder = 1, TradingClosed = 2 };
 
 // State of the recipient's order immediately after this event.
 struct ReportedOrder {

@@ -17,7 +17,10 @@ std::optional<std::size_t> RequestSize(Type type) {
         case Type::CancelOrder: return cancel_size;
         case Type::OpenTrading:
         case Type::CloseTrading: return 0;
-        case Type::Reply: return std::nullopt;
+        case Type::Reply:
+        case Type::AcceptedReport:
+        case Type::ExecutionReport:
+        case Type::CancelledReport: return std::nullopt;
     }
     return std::nullopt;
 }
@@ -82,7 +85,10 @@ std::optional<CommandPayload> DecodeCommand(Header header, std::span<const std::
         case Type::OpenTrading: return OpenTrading{};
         case Type::CloseTrading: return CloseTrading{};
         case Type::Login:
-        case Type::Reply: return std::nullopt;
+        case Type::Reply:
+        case Type::AcceptedReport:
+        case Type::ExecutionReport:
+        case Type::CancelledReport: return std::nullopt;
     }
     return std::nullopt;
 }
@@ -109,16 +115,62 @@ EncodedCommand EncodeCommand(const CommandPayload& payload) {
     return result;
 }
 
-ReplyFrame EncodeReply(std::uint64_t sequence, std::uint32_t index, Status status,
-                       std::uint64_t client_order_id) {
-    ReplyFrame frame{};
-    std::ranges::copy(EncodeHeader(Type::Reply, reply_size), frame.begin());
-    const auto body = std::span(frame).subspan<header_size>();
+namespace {
+
+ReplyFrame MakeReply(Type type, std::uint16_t size, std::uint64_t sequence, std::uint32_t index,
+                     Status status, std::uint64_t client_order_id) {
+    ReplyFrame frame{{}, header_size + size};
+    std::ranges::copy(EncodeHeader(type, size), frame.bytes.begin());
+    const auto body = std::span(frame.bytes).subspan<header_size, reply_size>();
     bytes::Write(body.first<8>(), sequence);
     bytes::Write(body.subspan<8, 4>(), index);
     body[12] = static_cast<std::uint8_t>(status);
     bytes::Write(body.last<8>(), client_order_id);
     return frame;
+}
+
+void WriteOrder(ReplyFrame& frame, const ReportedOrder& order) {
+    const auto body = std::span(frame.bytes).subspan<header_size + reply_size, reported_order_size>();
+    bytes::Write(body.first<8>(), order.exchange_order_id);
+    bytes::Write(body.subspan<8, 4>(), order.instrument_id);
+    body[12] = static_cast<std::uint8_t>(order.side);
+    bytes::Write(body.subspan<13, 8>(), order.limit_price_ticks);
+    bytes::Write(body.subspan<21, 8>(), order.original_quantity);
+    bytes::Write(body.last<8>(), order.remaining_quantity);
+}
+
+}  // namespace
+
+ReplyFrame EncodeReply(std::uint64_t sequence, std::uint32_t index, Status status,
+                       std::uint64_t client_order_id) {
+    return MakeReply(Type::Reply, reply_size, sequence, index, status, client_order_id);
+}
+
+ReplyFrame EncodeReport(std::uint64_t sequence, std::uint32_t index, const Report& report) {
+    const auto order_frame = [&](Type type, std::uint16_t size, const ReportedOrder& order) {
+        auto frame = MakeReply(type, size, sequence, index, report.status, report.client_order_id);
+        WriteOrder(frame, order);
+        return frame;
+    };
+    if (const auto* accepted = std::get_if<OrderAccepted>(&report.event)) {
+        return order_frame(Type::AcceptedReport, accepted_size, accepted->order);
+    }
+    if (const auto* fill = std::get_if<OrderExecution>(&report.event)) {
+        auto frame = order_frame(Type::ExecutionReport, execution_size, fill->order);
+        const auto tail = std::span(frame.bytes).subspan<header_size + accepted_size>();
+        bytes::Write(tail.first<8>(), fill->execution_price_ticks);
+        bytes::Write(tail.subspan<8, 8>(), fill->execution_quantity);
+        tail[16] = static_cast<std::uint8_t>(fill->liquidity_role);
+        return frame;
+    }
+    if (const auto* cancel = std::get_if<OrderCancelled>(&report.event)) {
+        auto frame = order_frame(Type::CancelledReport, cancelled_size, cancel->order);
+        const auto tail = std::span(frame.bytes).subspan<header_size + accepted_size>();
+        bytes::Write(tail.first<8>(), cancel->cancelled_quantity);
+        tail[8] = static_cast<std::uint8_t>(cancel->reason);
+        return frame;
+    }
+    return EncodeReply(sequence, index, report.status, report.client_order_id);
 }
 
 }  // namespace ome::protocol
