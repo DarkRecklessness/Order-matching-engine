@@ -3,6 +3,7 @@
 #include <limits>
 
 #include "ome/matching_engine.hpp"
+#include "ome/protocol.hpp"
 
 namespace ome {
 namespace {
@@ -23,6 +24,31 @@ public:
 
 NewOrder Limit(std::uint64_t id, Side side, std::uint64_t price, std::uint64_t quantity) {
     return {id, 1, side, OrderMode::Limit, price, quantity};
+}
+
+TEST(MatchingEngine, PublicSnapshotPreservesPriceTimeAndIsIndependentOfOwners) {
+    const auto populate = [](Session& session, std::uint64_t a, std::uint64_t b) {
+        session.Trade(a, Limit(10, Side::Buy, 95, 4));
+        session.Trade(b, Limit(12, Side::Buy, 96, 5));
+        session.Trade(a, Limit(11, Side::Buy, 96, 6));
+        session.Trade(b, Limit(13, Side::Sell, 105, 7));
+        session.Trade(a, Limit(12, Side::Sell, 100, 8));
+        session.Trade(b, Limit(14, Side::Sell, 96, 2));
+    };
+    Session first, swapped;
+    populate(first, 2, 3);
+    populate(swapped, 3, 2);
+    const auto reports = first.Trade(2, GetBookSnapshot{});
+    const auto other = swapped.Trade(3, GetBookSnapshot{});
+    const auto& snapshot = std::get<BookSnapshot>(reports.at(0).event);
+    EXPECT_EQ(snapshot.last_event, 6u);
+    std::vector<std::uint64_t> ids;
+    for (const auto& order : snapshot.orders) ids.push_back(order.exchange_order_id);
+    EXPECT_EQ(ids, (std::vector<std::uint64_t>{2, 3, 1, 5, 4}));
+    EXPECT_EQ(snapshot.orders.at(0).remaining_quantity, 3u);
+    const auto bytes = protocol::EncodeReport(first.sequence, 0, reports.at(0));
+    const auto swapped_bytes = protocol::EncodeReport(swapped.sequence, 0, other.at(0));
+    EXPECT_EQ(std::get<std::vector<std::uint8_t>>(bytes), std::get<std::vector<std::uint8_t>>(swapped_bytes));
 }
 
 TEST(MatchingEngine, SweepsBestPricesAndFifoBeforeRestingLimitRemainder) {

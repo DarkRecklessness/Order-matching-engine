@@ -106,11 +106,23 @@ def QueryOwnOrders(connection, sequence):
         rows.append((client_id, *struct.unpack_from("!QIBQQQ", body, 21)))
 
 
+def QueryBook(connection):
+    connection.sendall(Frame(7))
+    rows = []
+    while True:
+        version, kind, size = struct.unpack("!BBH", ReadExact(connection, 4))
+        assert version == 1 and (kind, size) in {(134, 25), (135, 8)}
+        body = ReadExact(connection, size)
+        if kind == 135:
+            return rows, struct.unpack("!Q", body)[0]
+        rows.append(struct.unpack("!QBQQ", body))
+
+
 def Main(executable):
     with tempfile.TemporaryDirectory() as root:
         wal, accounts = Path(root) / "commands.wal", Path(root) / "accounts"
-        tokens = [os.urandom(32) for _ in range(3)]
-        roles = ["admin", "trader", "trader"]
+        tokens = [os.urandom(32) for _ in range(4)]
+        roles = ["admin", "trader", "trader", "observer"]
         accounts.write_text("".join(
             f"{account} {role} {hashlib.sha256(token).hexdigest()}\n"
             for account, (role, token) in enumerate(zip(roles, tokens), 1)
@@ -121,6 +133,8 @@ def Main(executable):
 
         with Server(executable, wal, accounts, 2) as (process, port), contextlib.ExitStack() as stack:
             bad = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=2))
+            bad.sendall(Frame(7))
+            Expect(bad, 0, not_auth)
             bad.sendall(Frame(6))
             Expect(bad, 0, not_auth)
             bad.sendall(order)
@@ -179,6 +193,18 @@ def Main(executable):
             assert [row[0] for row in bob_rows] == [44, *order_ids]
             assert not ({row[1] for row in alice_rows} & {row[1] for row in bob_rows})
 
+            observer = Login(stack, port, 4, tokens[3])
+            observer.sendall(order + Frame(6))
+            Expect(observer, 0, forbidden, 42)
+            Expect(observer, 0, forbidden)
+            book = QueryBook(observer)
+            rows, event = book
+            # All resting orders here are buys at 100; FIFO equals exchange ID order.
+            expected = sorted((ex, side, price, remaining) for _, ex, _, side, price, _, remaining
+                              in alice_rows + bob_rows)
+            assert rows == expected and event == len(rows) + 1  # one partial execution
+            assert QueryBook(alice) == book
+            last_sequence += 2
             process.kill()
             process.wait(timeout=3)
 
@@ -186,6 +212,8 @@ def Main(executable):
             admin = Login(stack, port, 1, tokens[0])
             alice = Login(stack, port, 2, tokens[1])
             bob = Login(stack, port, 3, tokens[2])
+            assert QueryBook(alice) == book
+            last_sequence += 1
             assert QueryOwnOrders(alice, last_sequence + 1) == alice_rows
             last_sequence += 1
             alice.sendall(order)
@@ -214,6 +242,7 @@ def Main(executable):
             assert QueryOwnOrders(alice, last_sequence + 5) == []
             admin.sendall(Frame(open_type))
             Expect(admin, last_sequence + 6, accepted)
+            assert QueryBook(alice) == ([], event + len(rows))
 
 
 if __name__ == "__main__":

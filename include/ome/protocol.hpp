@@ -24,12 +24,15 @@ enum class Type : std::uint8_t {
     OpenTrading = 4,
     CloseTrading = 5,
     ListOwnOrders = 6,
+    GetBookSnapshot = 7,
     Reply = 128,
     AcceptedReport = 129,
     ExecutionReport = 130,
     CancelledReport = 131,
     ActiveOrderRow = 132,
     OwnOrdersEnd = 133,
+    BookRow = 134,
+    BookEnd = 135,
 };
 
 using HeaderBytes = std::array<std::uint8_t, header_size>;

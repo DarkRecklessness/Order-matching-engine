@@ -17,13 +17,16 @@ std::optional<std::size_t> RequestSize(Type type) {
         case Type::CancelOrder: return cancel_size;
         case Type::OpenTrading:
         case Type::CloseTrading:
-        case Type::ListOwnOrders: return 0;
+        case Type::ListOwnOrders:
+        case Type::GetBookSnapshot: return 0;
         case Type::Reply:
         case Type::AcceptedReport:
         case Type::ExecutionReport:
         case Type::CancelledReport:
         case Type::ActiveOrderRow:
-        case Type::OwnOrdersEnd: return std::nullopt;
+        case Type::OwnOrdersEnd:
+        case Type::BookRow:
+        case Type::BookEnd: return std::nullopt;
     }
     return std::nullopt;
 }
@@ -88,13 +91,16 @@ std::optional<CommandPayload> DecodeCommand(Header header, std::span<const std::
         case Type::OpenTrading: return OpenTrading{};
         case Type::CloseTrading: return CloseTrading{};
         case Type::ListOwnOrders: return ListOwnOrders{};
+        case Type::GetBookSnapshot: return GetBookSnapshot{};
         case Type::Login:
         case Type::Reply:
         case Type::AcceptedReport:
         case Type::ExecutionReport:
         case Type::CancelledReport:
         case Type::ActiveOrderRow:
-        case Type::OwnOrdersEnd: return std::nullopt;
+        case Type::OwnOrdersEnd:
+        case Type::BookRow:
+        case Type::BookEnd: return std::nullopt;
     }
     return std::nullopt;
 }
@@ -113,6 +119,8 @@ EncodedCommand EncodeCommand(const CommandPayload& payload) {
     } else if (const auto* cancel = std::get_if<CancelOrder>(&payload)) {
         result.header = EncodeHeader(Type::CancelOrder, cancel_size);
         bytes::Write(body.first<8>(), cancel->client_order_id);
+    } else if (std::holds_alternative<GetBookSnapshot>(payload)) {
+        result.header = EncodeHeader(Type::GetBookSnapshot, 0);
     } else if (std::holds_alternative<ListOwnOrders>(payload)) {
         result.header = EncodeHeader(Type::ListOwnOrders, 0);
     } else {
@@ -177,6 +185,25 @@ OutboundMessage EncodeReport(std::uint64_t sequence, std::uint32_t index, const 
         bytes::Write(tail.first<8>(), cancel->cancelled_quantity);
         tail[8] = static_cast<std::uint8_t>(cancel->reason);
         return frame;
+    }
+    if (const auto* snapshot = std::get_if<BookSnapshot>(&report.event)) {
+        constexpr std::size_t row_size = 8 + 1 + 8 + 8;
+        constexpr std::size_t row_frame = header_size + row_size;
+        const auto row_header = EncodeHeader(Type::BookRow, row_size);
+        std::vector<std::uint8_t> message(snapshot->orders.size() * row_frame + header_size + 8);
+        auto out = std::span(message);
+        for (const auto& order : snapshot->orders) {
+            std::ranges::copy(row_header, out.begin());
+            const auto body = out.subspan<header_size, row_size>();
+            bytes::Write(body.first<8>(), order.exchange_order_id);
+            body[8] = static_cast<std::uint8_t>(order.side);
+            bytes::Write(body.subspan<9, 8>(), order.price_ticks);
+            bytes::Write(body.last<8>(), order.remaining_quantity);
+            out = out.subspan(row_frame);
+        }
+        std::ranges::copy(EncodeHeader(Type::BookEnd, 8), out.begin());
+        bytes::Write(out.last<8>(), snapshot->last_event);
+        return message;
     }
     if (const auto* orders = std::get_if<OwnOrders>(&report.event)) {
         std::vector<std::uint8_t> message;

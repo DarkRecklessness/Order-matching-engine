@@ -51,6 +51,7 @@ private:
 
     std::vector<Report> Place(std::uint64_t owner, const NewOrder& request);
     std::vector<Report> Cancel(std::uint64_t owner, std::uint64_t id);
+    BookSnapshot Snapshot() const;
     OwnOrders GetOwnOrders(std::uint64_t owner) const;
     static Report Cancellation(Order& order, CancelReason reason);
     void Clear(Book& book, std::vector<Report>& reports);
@@ -60,6 +61,7 @@ private:
     Book bids_{&pool_}, asks_{&pool_};
     std::unordered_map<std::uint64_t, Trader> traders_;
     std::uint64_t last_exchange_id_ = 0;
+    std::uint64_t last_book_event_ = 0;
     bool open_ = false;
 };
 

@@ -6,7 +6,7 @@
 
 namespace ome {
 
-enum class Role : std::uint8_t { Trader = 1, Admin = 2 };
+enum class Role : std::uint8_t { Trader = 1, Admin = 2, Observer = 3 };
 enum class Side : std::uint8_t { Buy = 1, Sell = 2 };
 enum class OrderMode : std::uint8_t { Limit = 1, Ioc = 2 };
 
@@ -31,7 +31,8 @@ struct CancelOrder {
 struct OpenTrading {};
 struct CloseTrading {};
 struct ListOwnOrders {};
-using CommandPayload = std::variant<NewOrder, CancelOrder, OpenTrading, CloseTrading, ListOwnOrders>;
+struct GetBookSnapshot {};
+using CommandPayload = std::variant<NewOrder, CancelOrder, OpenTrading, CloseTrading, ListOwnOrders, GetBookSnapshot>;
 
 struct Command {
     Actor actor;
@@ -100,13 +101,26 @@ struct OwnOrders {
     std::vector<ActiveOrder> entries;
 };
 
+// Public L3 fields only. Private order/report types must not be used on this wire path.
+struct PublicOrder {
+    std::uint64_t exchange_order_id;
+    Side side;
+    std::uint64_t price_ticks;
+    std::uint64_t remaining_quantity;
+};
+
+struct BookSnapshot {
+    std::uint64_t last_event;
+    std::vector<PublicOrder> orders;
+};
+
 struct Report {
     std::uint64_t recipient;
     Status status;
     std::uint64_t client_order_id;
     // Status-only for command acknowledgements and rejections. Successful order
     // events use Status::Accepted and carry only the recipient's order details.
-    std::variant<std::monostate, OrderAccepted, OrderExecution, OrderCancelled, OwnOrders> event{};
+    std::variant<std::monostate, OrderAccepted, OrderExecution, OrderCancelled, OwnOrders, BookSnapshot> event{};
 };
 
 struct CommandResult {
@@ -125,6 +139,9 @@ inline std::uint64_t ClientOrderId(const CommandPayload& payload) {
 }
 
 inline bool IsAuthorized(Role role, const CommandPayload& payload) {
+    if (std::holds_alternative<GetBookSnapshot>(payload)) {
+        return role == Role::Trader || role == Role::Observer;
+    }
     const bool trading_command = std::holds_alternative<NewOrder>(payload) ||
                                  std::holds_alternative<CancelOrder>(payload) ||
                                  std::holds_alternative<ListOwnOrders>(payload);

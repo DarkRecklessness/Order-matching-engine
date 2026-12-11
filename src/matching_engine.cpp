@@ -65,6 +65,11 @@ std::vector<Report> MatchingEngine::Apply(const SequencedCommand& entry) {
         reports.push_back({actor.id, Status::Accepted, 0, GetOwnOrders(actor.id)});
         return reports;
     }
+    if (std::holds_alternative<GetBookSnapshot>(payload)) {
+        std::vector<Report> reports;
+        reports.push_back({actor.id, Status::Accepted, 0, Snapshot()});
+        return reports;
+    }
     open_ = std::holds_alternative<OpenTrading>(payload);
     std::vector<Report> reports{{actor.id, Status::Accepted, 0}};
     if (!open_) {
@@ -124,6 +129,7 @@ std::vector<Report> MatchingEngine::Place(std::uint64_t owner, const NewOrder& r
         auto& queue = level->second.orders;
         auto& maker = queue.front();
         const auto quantity = std::min(remaining, maker.state.remaining_quantity);
+        ++last_book_event_;  // One public execution per passive order filled.
         level->second.quantity -= quantity;
         remaining -= quantity;
         maker.state.remaining_quantity -= quantity;
@@ -145,11 +151,30 @@ std::vector<Report> MatchingEngine::Place(std::uint64_t owner, const NewOrder& r
         const auto level = book.try_emplace(level_hint, request.price_ticks, &pool_);
         auto& queue = level->second.orders;
         const auto resting = queue.insert(queue.end(), incoming);
+        ++last_book_event_;
         level->second.quantity += remaining;
         trader.active.emplace(id, Location{level, resting});
         reports.push_back({owner, Status::Accepted, id, OrderAccepted{incoming.state}});
     }
     return reports;
+}
+
+BookSnapshot MatchingEngine::Snapshot() const {
+    BookSnapshot snapshot{last_book_event_, {}};
+    const auto append_level = [&](const Level& level) {
+        for (const auto& order : level.orders) {
+            const auto& state = order.state;
+            snapshot.orders.push_back({state.exchange_order_id, state.side, state.limit_price_ticks,
+                                       state.remaining_quantity});
+        }
+    };
+    for (auto it = bids_.rbegin(); it != bids_.rend(); ++it) {
+        append_level(it->second);
+    }
+    for (const auto& [price, level] : asks_) {
+        append_level(level);
+    }
+    return snapshot;
 }
 
 OwnOrders MatchingEngine::GetOwnOrders(std::uint64_t owner) const {
@@ -183,6 +208,7 @@ std::vector<Report> MatchingEngine::Cancel(std::uint64_t owner, std::uint64_t id
     }
     const auto [level, order] = found->second;
     auto& book = order->state.side == Side::Buy ? bids_ : asks_;
+    ++last_book_event_;
     level->second.quantity -= order->state.remaining_quantity;
     auto report = Cancellation(*order, CancelReason::UserRequest);
     active.erase(found);
@@ -197,6 +223,7 @@ void MatchingEngine::Clear(Book& book, std::vector<Report>& reports) {
     // Price then FIFO, never hash-table iteration: replay must reproduce report indices.
     for (auto& [price, level] : book) {
         for (auto& order : level.orders) {
+            ++last_book_event_;
             traders_.at(order.owner).active.erase(order.client_id);
             reports.push_back(Cancellation(order, CancelReason::TradingClosed));
         }

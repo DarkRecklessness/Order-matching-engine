@@ -193,6 +193,19 @@ TEST(Gateway, DeliversOrderEventsOverTcpToTheirOwners) {
     EXPECT_EQ(cancelled.back(), 1);
 }
 
+TEST(Protocol, SnapshotRequestIsEmptyAndObserverAccessIsReadOnly) {
+    const auto request = protocol::EncodeCommand(GetBookSnapshot{});
+    EXPECT_EQ(request.header, (protocol::HeaderBytes{1, 7, 0, 0}));
+    EXPECT_FALSE(protocol::DecodeHeader({1, 7, 0, 1}));
+    EXPECT_FALSE(protocol::DecodeHeader({1, 134, 0, 25}));
+    EXPECT_FALSE(protocol::DecodeHeader({1, 135, 0, 8}));
+    EXPECT_TRUE(IsAuthorized(Role::Observer, GetBookSnapshot{}));
+    EXPECT_FALSE(IsAuthorized(Role::Observer, order));
+    EXPECT_FALSE(IsAuthorized(Role::Observer, CancelOrder{42}));
+    EXPECT_FALSE(IsAuthorized(Role::Observer, ListOwnOrders{}));
+    EXPECT_FALSE(IsAuthorized(Role::Observer, OpenTrading{}));
+}
+
 TEST(Protocol, OwnOrdersRequestHasNoOwnerFieldAndRequiresTraderRole) {
     const auto request = protocol::EncodeCommand(ListOwnOrders{});
     EXPECT_EQ(request.header, (protocol::HeaderBytes{1, 6, 0, 0}));

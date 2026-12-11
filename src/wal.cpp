@@ -138,7 +138,7 @@ SequencedCommand Decode(const Record& record, std::uint64_t expected) {
     std::ranges::copy(data.subspan<command_offset, protocol::header_size>(), header_bytes.begin());
     const auto header = protocol::DecodeHeader(header_bytes);
     if (valid_checksum && sequence == expected && actor_id != 0 &&
-        (role == Role::Trader || role == Role::Admin) && header &&
+        (role == Role::Trader || role == Role::Admin || role == Role::Observer) && header &&
         header->size <= protocol::max_command_size) {
         if (auto payload = protocol::DecodeCommand(*header, data.subspan(body_offset, header->size))) {
             return {sequence, bytes::Read<std::uint64_t>(data.subspan<8, 8>()), {Actor{actor_id, role}, *payload}};
@@ -200,7 +200,8 @@ std::uint64_t Wal::Replay(Engine& engine) {
         ReadAt(fd_, offset, record);
         const auto entry = Decode(record, last_sequence_ + 1);
         // Queries have no state to restore and historical replies are never delivered.
-        if (!std::holds_alternative<ListOwnOrders>(entry.command.payload)) {
+        if (!std::holds_alternative<ListOwnOrders>(entry.command.payload) &&
+            !std::holds_alternative<GetBookSnapshot>(entry.command.payload)) {
             engine.Apply(entry);
         }
         last_sequence_ = entry.sequence;

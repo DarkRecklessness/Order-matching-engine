@@ -33,11 +33,13 @@ Accounts::Accounts(const std::filesystem::path& path) {
         Account account{};
         if (parsed_id.ec != std::errc{} || parsed_id.ptr != id_end || id == 0 ||
             !(row >> role >> digest) || row >> extra ||
-            (role != "trader" && role != "admin") ||
+            (role != "trader" && role != "admin" && role != "observer") ||
             digest.size() != account.token_digest.size() * 2 || accounts_.size() == 256) {
             throw invalid();
         }
-        account.role = role == "admin" ? Role::Admin : Role::Trader;
+        account.role = Role::Trader;
+        if (role == "admin") account.role = Role::Admin;
+        if (role == "observer") account.role = Role::Observer;
         for (std::size_t i = 0; i < account.token_digest.size(); ++i) {
             const auto* start = digest.data() + i * 2;
             unsigned int byte{};
