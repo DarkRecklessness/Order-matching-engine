@@ -324,32 +324,22 @@ void Gateway::DispatchResults() {
             break;
         }
         const auto reports = std::span(result->reports);
-        for (std::size_t first = 0; first < reports.size();) {
-            const auto recipient = reports[first].recipient;
-            auto end = first + 1;
-            // One mass cancellation must not exhaust the socket queue merely by
-            // producing more frames than the number of pending write slots.
-            if (std::holds_alternative<OrderCancelled>(reports[first].event)) {
-                while (end < reports.size() && reports[end].recipient == recipient &&
-                       std::holds_alternative<OrderCancelled>(reports[end].event)) {
-                    ++end;
-                }
+        // A command consumes one write slot per recipient, including interleaved
+        // maker/taker executions and cancellations belonging to different owners.
+        std::unordered_map<std::uint64_t, std::vector<std::uint8_t>> batches;
+        for (std::size_t index = 0; index < reports.size(); ++index) {
+            const auto& report = reports[index];
+            const auto message = protocol::EncodeReport(result->sequence, index, report);
+            auto& batch = batches[report.recipient];
+            if (const auto* frame = std::get_if<protocol::ReplyFrame>(&message)) {
+                batch.insert(batch.end(), frame->bytes.begin(), frame->bytes.begin() + frame->size);
+            } else {
+                const auto& bytes = std::get<std::vector<std::uint8_t>>(message);
+                batch.insert(batch.end(), bytes.begin(), bytes.end());
             }
-            if (const auto session = Find(recipient)) {
-                if (end == first + 1) {
-                    session->Deliver(protocol::EncodeReport(result->sequence, first, reports[first]));
-                } else {
-                    std::vector<std::uint8_t> batch;
-                    batch.reserve((end - first) * (protocol::header_size + protocol::cancelled_size));
-                    for (auto index = first; index < end; ++index) {
-                        const auto frame = std::get<protocol::ReplyFrame>(
-                            protocol::EncodeReport(result->sequence, index, reports[index]));
-                        batch.insert(batch.end(), frame.bytes.begin(), frame.bytes.begin() + frame.size);
-                    }
-                    session->Deliver(std::move(batch));
-                }
-            }
-            first = end;
+        }
+        for (auto& [recipient, batch] : batches) {
+            if (const auto session = Find(recipient)) session->Deliver(std::move(batch));
         }
     }
     dispatch_scheduled_ = false;

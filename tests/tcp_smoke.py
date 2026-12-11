@@ -204,6 +204,32 @@ def CheckKillSwitch(executable, wal, accounts, tokens):
         Expect(alice, 82, accepted, 100, 129)
 
 
+def CheckReportBursts(executable, wal, accounts, tokens):
+    with Server(executable, wal, accounts, 1) as (_, port), contextlib.ExitStack() as stack:
+        admin = Login(stack, port, 1, tokens[0])
+        alice = Login(stack, port, 2, tokens[1])
+        bob = Login(stack, port, 3, tokens[2])
+        admin.sendall(Frame(open_type))
+        Expect(admin, 1, accepted)
+        for start, end in ((1, 25), (25, 49), (49, 66)):
+            SubmitBatch(alice, range(start, end))
+        bob.sendall(Frame(new_order_type, struct.pack("!QIBBQQ", 1, 1, 2, 2, 100, 65 * 8)))
+        for index in range(65):
+            Expect(alice, 67, accepted, index + 1, 130, 2 * index)
+            Expect(bob, 67, accepted, 1, 130, 2 * index + 1)
+        # Alternate owners in price-time order, defeating adjacent-only batching.
+        for order_id in range(66, 131):
+            SubmitBatch(alice, [order_id])
+            SubmitBatch(bob, [order_id])
+        admin.sendall(Frame(close_type))
+        Expect(admin, 198, accepted)
+        for index in range(65):
+            Expect(alice, 198, accepted, index + 66, 131, 2 * index + 1)
+            Expect(bob, 198, accepted, index + 66, 131, 2 * index + 2)
+        assert QueryOwnOrders(alice, 199) == []
+        assert QueryOwnOrders(bob, 200) == []
+
+
 def Main(executable):
     with tempfile.TemporaryDirectory() as root:
         wal, accounts = Path(root) / "commands.wal", Path(root) / "accounts"
@@ -332,6 +358,7 @@ def Main(executable):
 
         CheckKillSwitch(executable, Path(root) / "kill.wal", accounts, tokens)
         CheckRuleChanges(executable, Path(root) / "limits.wal", accounts, tokens)
+        CheckReportBursts(executable, Path(root) / "bursts.wal", accounts, tokens)
 
 
 if __name__ == "__main__":
