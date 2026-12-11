@@ -50,11 +50,15 @@ struct Unblock { std::uint64_t participant_id; };
 struct CloseTrading {};
 struct ListOwnOrders {};
 struct GetBookSnapshot {};
-using CommandPayload = std::variant<NewOrder, CancelOrder, OpenTrading, CloseTrading, ListOwnOrders, GetBookSnapshot, SetLimits, KillSwitch, Unblock>;
+struct SubscribeBook {};
+struct UnsubscribeBook {};
+using CommandPayload = std::variant<NewOrder, CancelOrder, OpenTrading, CloseTrading, ListOwnOrders, GetBookSnapshot, SetLimits, KillSwitch, Unblock, SubscribeBook, UnsubscribeBook>;
 
 struct Command {
     Actor actor;
     CommandPayload payload;
+    // Transport-local generation, deliberately not serialized into the WAL.
+    std::uint64_t session_id = 0;
 };
 
 struct SequencedCommand {
@@ -131,7 +135,17 @@ struct PublicOrder {
 struct BookSnapshot {
     std::uint64_t last_event;
     std::vector<PublicOrder> orders;
+    bool subscribe = false;
 };
+
+enum class BookEventKind : std::uint8_t { Add = 1, Execute = 2, Cancel = 3 };
+struct BookEvent {
+    std::uint64_t number;
+    BookEventKind kind;
+    PublicOrder order;
+    std::uint64_t execution_quantity = 0;
+};
+struct SubscriptionStopped {};
 
 struct Report {
     std::uint64_t recipient;
@@ -139,12 +153,14 @@ struct Report {
     std::uint64_t client_order_id;
     // Status-only for command acknowledgements and rejections. Successful order
     // events use Status::Accepted and carry only the recipient's order details.
-    std::variant<std::monostate, OrderAccepted, OrderExecution, OrderCancelled, OwnOrders, BookSnapshot> event{};
+    std::variant<std::monostate, OrderAccepted, OrderExecution, OrderCancelled, OwnOrders, BookSnapshot, SubscriptionStopped> event{};
+    std::optional<BookEvent> public_event{};
 };
 
 struct CommandResult {
     std::uint64_t sequence;
     std::vector<Report> reports;
+    std::uint64_t session_id = 0;
 };
 
 inline std::uint64_t ClientOrderId(const CommandPayload& payload) {
@@ -158,7 +174,9 @@ inline std::uint64_t ClientOrderId(const CommandPayload& payload) {
 }
 
 inline bool IsAuthorized(Role role, const CommandPayload& payload) {
-    if (std::holds_alternative<GetBookSnapshot>(payload)) {
+    if (std::holds_alternative<GetBookSnapshot>(payload) ||
+        std::holds_alternative<SubscribeBook>(payload) ||
+        std::holds_alternative<UnsubscribeBook>(payload)) {
         return role == Role::Trader || role == Role::Observer;
     }
     const bool trading_command = std::holds_alternative<NewOrder>(payload) ||

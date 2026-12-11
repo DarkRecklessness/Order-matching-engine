@@ -177,5 +177,66 @@ TEST(MatchingEngine, CloseReportsAreDeterministicAndIdsSurviveReopen) {
     EXPECT_EQ(session.Trade(2, CancelOrder{2})[0].status, Status::OrderNotFound);
 }
 
+TEST(MatchingEngine, PublicEventsReconstructSnapshotsAndReplayWithoutOwnerFields) {
+    Session first, swapped;
+    std::map<std::uint64_t, PublicOrder> book;
+    std::uint64_t last_event = 0;
+    const auto apply = [&](std::uint64_t owner, CommandPayload payload, bool admin = false) {
+        const auto reports = admin ? first.Admin(payload) : first.Trade(owner, payload);
+        const auto other = admin ? swapped.Admin(payload) : swapped.Trade(owner == 2 ? 3 : 2, payload);
+        ASSERT_EQ(reports.size(), other.size());
+        for (std::size_t i = 0; i < reports.size(); ++i) {
+            ASSERT_EQ(reports[i].public_event.has_value(), other[i].public_event.has_value());
+            if (!reports[i].public_event) continue;
+            const auto& event = *reports[i].public_event;
+            EXPECT_EQ(protocol::EncodeBookEvent(event), protocol::EncodeBookEvent(*other[i].public_event));
+            EXPECT_EQ(event.number, ++last_event);
+            if (event.kind == BookEventKind::Add) {
+                EXPECT_FALSE(book.contains(event.order.exchange_order_id));
+            } else {
+                EXPECT_TRUE(book.contains(event.order.exchange_order_id));
+            }
+            if (event.order.remaining_quantity) book[event.order.exchange_order_id] = event.order;
+            else book.erase(event.order.exchange_order_id);
+        }
+        const auto state = first.Trade(2, GetBookSnapshot{});
+        const auto& snapshot = std::get<BookSnapshot>(state[0].event);
+        EXPECT_EQ(snapshot.last_event, last_event);
+        ASSERT_EQ(snapshot.orders.size(), book.size());
+        for (const auto& order : snapshot.orders) {
+            ASSERT_TRUE(book.contains(order.exchange_order_id));
+            const auto& actual = book.at(order.exchange_order_id);
+            EXPECT_EQ(actual.side, order.side);
+            EXPECT_EQ(actual.price_ticks, order.price_ticks);
+            EXPECT_EQ(actual.remaining_quantity, order.remaining_quantity);
+        }
+    };
+    apply(2, Limit(10, Side::Buy, 100, 8));
+    apply(3, Limit(1, Side::Sell, 99, 3));
+    apply(2, Limit(11, Side::Buy, 99, 4));
+    apply(3, Limit(2, Side::Sell, 101, 2));
+    apply(2, CancelOrder{10});
+    apply(2, CancelOrder{10});  // Rejection has no public event.
+    apply(1, CloseTrading{}, true);
+    EXPECT_TRUE(book.empty());
+}
+
+TEST(Protocol, SubscriptionCommandsRequirePublicRoleAndEmptyBodies) {
+    for (const CommandPayload payload : {CommandPayload{SubscribeBook{}}, CommandPayload{UnsubscribeBook{}}}) {
+        const auto encoded = protocol::EncodeCommand(payload);
+        const auto header = protocol::DecodeHeader(encoded.header);
+        ASSERT_TRUE(header);
+        const auto decoded = protocol::DecodeCommand(*header, {});
+        ASSERT_TRUE(decoded);
+        EXPECT_EQ(decoded->index(), payload.index());
+        EXPECT_TRUE(IsAuthorized(Role::Trader, payload));
+        EXPECT_TRUE(IsAuthorized(Role::Observer, payload));
+        EXPECT_FALSE(IsAuthorized(Role::Admin, payload));
+        auto invalid = encoded.header;
+        invalid[3] = 1;
+        EXPECT_FALSE(protocol::DecodeHeader(invalid));
+    }
+}
+
 }  // namespace
 }  // namespace ome

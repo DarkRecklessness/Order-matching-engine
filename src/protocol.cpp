@@ -24,6 +24,8 @@ bool ValidRequestSize(Type type, std::size_t size) {
         case Type::OpenTrading: return size == 0 || size == corridor_size;
         case Type::CloseTrading:
         case Type::ListOwnOrders:
+        case Type::SubscribeBook:
+        case Type::UnsubscribeBook:
         case Type::GetBookSnapshot: return size == 0;
         default: return false;
     }
@@ -117,6 +119,8 @@ std::optional<CommandPayload> DecodeCommand(Header header, std::span<const std::
         case Type::CloseTrading: return CloseTrading{};
         case Type::ListOwnOrders: return ListOwnOrders{};
         case Type::GetBookSnapshot: return GetBookSnapshot{};
+        case Type::SubscribeBook: return SubscribeBook{};
+        case Type::UnsubscribeBook: return UnsubscribeBook{};
         case Type::Login:
         case Type::Reply:
         case Type::AcceptedReport:
@@ -125,7 +129,8 @@ std::optional<CommandPayload> DecodeCommand(Header header, std::span<const std::
         case Type::ActiveOrderRow:
         case Type::OwnOrdersEnd:
         case Type::BookRow:
-        case Type::BookEnd: return std::nullopt;
+        case Type::BookEnd:
+        case Type::BookUpdate: return std::nullopt;
     }
     return std::nullopt;
 }
@@ -158,6 +163,10 @@ EncodedCommand EncodeCommand(const CommandPayload& payload) {
     } else if (const auto* open = std::get_if<OpenTrading>(&payload)) {
         result.header = EncodeHeader(Type::OpenTrading, open->corridor ? corridor_size : 0);
         if (open->corridor) WriteCorridor(body, *open->corridor);
+    } else if (std::holds_alternative<SubscribeBook>(payload)) {
+        result.header = EncodeHeader(Type::SubscribeBook, 0);
+    } else if (std::holds_alternative<UnsubscribeBook>(payload)) {
+        result.header = EncodeHeader(Type::UnsubscribeBook, 0);
     } else if (std::holds_alternative<GetBookSnapshot>(payload)) {
         result.header = EncodeHeader(Type::GetBookSnapshot, 0);
     } else if (std::holds_alternative<ListOwnOrders>(payload)) {
@@ -258,6 +267,21 @@ OutboundMessage EncodeReport(std::uint64_t sequence, std::uint32_t index, const 
         return message;
     }
     return EncodeReply(sequence, index, report.status, report.client_order_id);
+}
+
+std::vector<std::uint8_t> EncodeBookEvent(const BookEvent& event) {
+    constexpr std::size_t size = 8 + 1 + 8 + 1 + 8 + 8 + 8;
+    std::vector<std::uint8_t> frame(header_size + size);
+    std::ranges::copy(EncodeHeader(Type::BookUpdate, size), frame.begin());
+    const auto body = std::span(frame).subspan(header_size);
+    bytes::Write(body.first<8>(), event.number);
+    body[8] = static_cast<std::uint8_t>(event.kind);
+    bytes::Write(body.subspan<9, 8>(), event.order.exchange_order_id);
+    body[17] = static_cast<std::uint8_t>(event.order.side);
+    bytes::Write(body.subspan<18, 8>(), event.order.price_ticks);
+    bytes::Write(body.subspan<26, 8>(), event.order.remaining_quantity);
+    bytes::Write(body.subspan<34, 8>(), event.execution_quantity);
+    return frame;
 }
 
 }  // namespace ome::protocol

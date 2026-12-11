@@ -28,6 +28,8 @@ enum class Type : std::uint8_t {
     SetLimits = 8,
     KillSwitch = 9,
     Unblock = 10,
+    SubscribeBook = 11,
+    UnsubscribeBook = 12,
     Reply = 128,
     AcceptedReport = 129,
     ExecutionReport = 130,
@@ -36,6 +38,7 @@ enum class Type : std::uint8_t {
     OwnOrdersEnd = 133,
     BookRow = 134,
     BookEnd = 135,
+    BookUpdate = 136,
 };
 
 using HeaderBytes = std::array<std::uint8_t, header_size>;
@@ -75,5 +78,6 @@ ReplyFrame EncodeReply(std::uint64_t sequence, std::uint32_t index, Status statu
 // Keep ordinary replies inline; a list is a single queued write of multiple wire frames.
 using OutboundMessage = std::variant<ReplyFrame, std::vector<std::uint8_t>>;
 OutboundMessage EncodeReport(std::uint64_t sequence, std::uint32_t index, const Report& report);
+std::vector<std::uint8_t> EncodeBookEvent(const BookEvent& event);
 
 }  // namespace ome::protocol

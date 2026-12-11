@@ -57,6 +57,8 @@ private:
     BookSnapshot Snapshot() const;
     OwnOrders GetOwnOrders(std::uint64_t owner) const;
     static Report Cancellation(Order& order, CancelReason reason);
+    BookEvent PublicEvent(BookEventKind kind, const ReportedOrder& order,
+                          std::uint64_t execution_quantity = 0) const;
     void Clear(Book& book, std::vector<Report>& reports);
 
     TradingRules rules_;

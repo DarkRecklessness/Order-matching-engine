@@ -58,7 +58,7 @@ void Pipeline::RunEngine(const std::function<void()>& notify_results) {
             if (stopped_) {
                 return;
             }
-            CommandResult result{command.sequence, engine_.Apply(command)};
+            CommandResult result{command.sequence, engine_.Apply(command), command.command.session_id};
             if (!outgoing_.Push(std::move(result))) {
                 return;
             }

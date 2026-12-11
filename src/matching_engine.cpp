@@ -50,7 +50,8 @@ MatchingEngine::MatchingEngine(TradingRules rules) : rules_(std::move(rules)) {
 }
 
 std::vector<Report> MatchingEngine::Apply(const SequencedCommand& entry) {
-    const auto& [actor, payload] = entry.command;
+    const auto& actor = entry.command.actor;
+    const auto& payload = entry.command.payload;
     if (!IsAuthorized(actor.role, payload)) {
         return {{actor.id, Status::Forbidden, ClientOrderId(payload)}};
     }
@@ -65,9 +66,15 @@ std::vector<Report> MatchingEngine::Apply(const SequencedCommand& entry) {
         reports.push_back({actor.id, Status::Accepted, 0, GetOwnOrders(actor.id)});
         return reports;
     }
-    if (std::holds_alternative<GetBookSnapshot>(payload)) {
+    if (std::holds_alternative<UnsubscribeBook>(payload)) {
+        return {{actor.id, Status::Accepted, 0, SubscriptionStopped{}}};
+    }
+    if (std::holds_alternative<GetBookSnapshot>(payload) ||
+        std::holds_alternative<SubscribeBook>(payload)) {
         std::vector<Report> reports;
-        reports.push_back({actor.id, Status::Accepted, 0, Snapshot()});
+        auto snapshot = Snapshot();
+        snapshot.subscribe = std::holds_alternative<SubscribeBook>(payload);
+        reports.push_back({actor.id, Status::Accepted, 0, std::move(snapshot)});
         return reports;
     }
     if (const auto* kill = std::get_if<KillSwitch>(&payload)) {
@@ -155,7 +162,8 @@ std::vector<Report> MatchingEngine::Place(std::uint64_t owner, const NewOrder& r
         remaining -= quantity;
         maker.state.remaining_quantity -= quantity;
         reports.push_back({maker.owner, Status::Accepted, maker.client_id,
-                           OrderExecution{maker.state, price, quantity, LiquidityRole::Maker}});
+                           OrderExecution{maker.state, price, quantity, LiquidityRole::Maker},
+                           PublicEvent(BookEventKind::Execute, maker.state, quantity)});
         reports.push_back({owner, Status::Accepted, id,
                            OrderExecution{incoming.state, price, quantity, LiquidityRole::Taker}});
         if (!maker.state.remaining_quantity) {
@@ -175,9 +183,17 @@ std::vector<Report> MatchingEngine::Place(std::uint64_t owner, const NewOrder& r
         ++last_book_event_;
         level->second.quantity += remaining;
         trader.active.emplace(id, Location{level, resting});
-        reports.push_back({owner, Status::Accepted, id, OrderAccepted{incoming.state}});
+        reports.push_back({owner, Status::Accepted, id, OrderAccepted{incoming.state},
+                           PublicEvent(BookEventKind::Add, incoming.state)});
     }
     return reports;
+}
+
+BookEvent MatchingEngine::PublicEvent(BookEventKind kind, const ReportedOrder& order,
+                                     std::uint64_t execution_quantity) const {
+    return {last_book_event_, kind,
+            {order.exchange_order_id, order.side, order.limit_price_ticks, order.remaining_quantity},
+            execution_quantity};
 }
 
 BookSnapshot MatchingEngine::Snapshot() const {
@@ -238,6 +254,7 @@ Report MatchingEngine::RemoveOrder(Location location, CancelReason reason) {
     ++last_book_event_;
     level->second.quantity -= order->state.remaining_quantity;
     auto report = Cancellation(*order, reason);
+    report.public_event = PublicEvent(BookEventKind::Cancel, order->state);
     level->second.orders.erase(order);
     if (level->second.orders.empty()) {
         book.erase(level);
@@ -251,14 +268,16 @@ std::vector<Report> MatchingEngine::BlockTrader(std::uint64_t admin, std::uint64
     std::vector<Report> reports;
     reports.reserve(1 + trader.active.size());
     reports.push_back({admin, Status::Accepted, 0});
+    std::vector<std::uint64_t> ids;
     for (const auto& [id, location] : trader.active) {
-        reports.push_back(RemoveOrder(location, CancelReason::KillSwitch));
+        (void)location;
+        ids.push_back(id);
+    }
+    std::ranges::sort(ids);
+    for (const auto id : ids) {
+        reports.push_back(RemoveOrder(trader.active.at(id), CancelReason::KillSwitch));
     }
     trader.active.clear();
-    // Hash iteration order is not part of the private report protocol.
-    std::sort(reports.begin() + 1, reports.end(), [](const Report& a, const Report& b) {
-        return a.client_order_id < b.client_order_id;
-    });
     return reports;
 }
 
@@ -269,6 +288,7 @@ void MatchingEngine::Clear(Book& book, std::vector<Report>& reports) {
             ++last_book_event_;
             traders_.at(order.owner).active.erase(order.client_id);
             reports.push_back(Cancellation(order, CancelReason::TradingClosed));
+            reports.back().public_event = PublicEvent(BookEventKind::Cancel, order.state);
         }
     }
     book.clear();

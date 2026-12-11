@@ -42,6 +42,9 @@ public:
         }
     }
 
+    std::uint64_t Id() const { return session_id_; }
+    bool Closing() const { return closing_; }
+
     void EvictPendingLogin() {
         asio::post(strand_, [self = shared_from_this()] {
             self->Close();
@@ -130,7 +133,7 @@ private:
             Reply(Status::InvalidMessage);
             return;
         }
-        if (!gateway_.pipeline_.Submit(Command{*actor_, *payload})) {
+        if (!gateway_.pipeline_.Submit(Command{*actor_, *payload, session_id_})) {
             Reply(Status::Busy, ClientOrderId(*payload));
         }
     }
@@ -220,6 +223,8 @@ private:
 
     static constexpr std::size_t messages_per_window = 1024;
     static constexpr std::size_t max_pending_replies = 64;
+    inline static std::atomic<std::uint64_t> next_session_id_{0};
+    const std::uint64_t session_id_ = ++next_session_id_;
 
     Gateway& gateway_;
     tcp::socket socket_;
@@ -327,8 +332,25 @@ void Gateway::DispatchResults() {
         // A command consumes one write slot per recipient, including interleaved
         // maker/taker executions and cancellations belonging to different owners.
         std::unordered_map<std::uint64_t, std::vector<std::uint8_t>> batches;
+        std::unordered_map<std::uint64_t, std::shared_ptr<Session>> targets;
+        std::vector<std::uint8_t> public_batch;
         for (std::size_t index = 0; index < reports.size(); ++index) {
             const auto& report = reports[index];
+            if (report.public_event) {
+                const auto bytes = protocol::EncodeBookEvent(*report.public_event);
+                public_batch.insert(public_batch.end(), bytes.begin(), bytes.end());
+            }
+            const auto* snapshot = std::get_if<BookSnapshot>(&report.event);
+            const auto session = Find(report.recipient);
+            if (!session) continue;
+            if ((snapshot && snapshot->subscribe) ||
+                std::holds_alternative<SubscriptionStopped>(report.event)) {
+                // A delayed response must not subscribe a new login of the same actor.
+                if (session->Id() != result->session_id || session->Closing()) continue;
+                if (snapshot) subscribers_[report.recipient] = session;
+                else subscribers_.erase(report.recipient);
+            }
+            targets[report.recipient] = session;
             const auto message = protocol::EncodeReport(result->sequence, index, report);
             auto& batch = batches[report.recipient];
             if (const auto* frame = std::get_if<protocol::ReplyFrame>(&message)) {
@@ -338,8 +360,25 @@ void Gateway::DispatchResults() {
                 batch.insert(batch.end(), bytes.begin(), bytes.end());
             }
         }
+        for (auto it = subscribers_.begin(); it != subscribers_.end();) {
+            const auto session = it->second.lock();
+            if (!session || session->Closing()) {
+                it = subscribers_.erase(it);
+                continue;
+            }
+            if (!public_batch.empty()) {
+                if (targets.contains(it->first) && targets.at(it->first) != session) {
+                    it = subscribers_.erase(it);
+                    continue;
+                }
+                targets[it->first] = session;
+                auto& batch = batches[it->first];
+                batch.insert(batch.end(), public_batch.begin(), public_batch.end());
+            }
+            ++it;
+        }
         for (auto& [recipient, batch] : batches) {
-            if (const auto session = Find(recipient)) session->Deliver(std::move(batch));
+            targets.at(recipient)->Deliver(std::move(batch));
         }
     }
     dispatch_scheduled_ = false;

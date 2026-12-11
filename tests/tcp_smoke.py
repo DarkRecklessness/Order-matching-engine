@@ -106,8 +106,8 @@ def QueryOwnOrders(connection, sequence):
         rows.append((client_id, *struct.unpack_from("!QIBQQQ", body, 21)))
 
 
-def QueryBook(connection):
-    connection.sendall(Frame(7))
+def QueryBook(connection, request=7):
+    connection.sendall(Frame(request))
     rows = []
     while True:
         version, kind, size = struct.unpack("!BBH", ReadExact(connection, 4))
@@ -204,6 +204,112 @@ def CheckKillSwitch(executable, wal, accounts, tokens):
         Expect(alice, 82, accepted, 100, 129)
 
 
+def CheckSubscription(executable, wal, accounts, tokens, workers):
+    def Order(connection, order_id, side, quantity, mode=1):
+        connection.sendall(Frame(new_order_type, struct.pack("!QIBBQQ", order_id, 1, side, mode, 100, quantity)))
+
+    def Update(connection, expected):
+        assert struct.unpack("!BBH", ReadExact(connection, 4)) == (1, 136, 42)
+        actual = struct.unpack("!QBQBQQQ", ReadExact(connection, 42))
+        assert actual == expected, (actual, expected)
+
+    with Server(executable, wal, accounts, workers) as (process, port), contextlib.ExitStack() as stack:
+        admin = Login(stack, port, 1, tokens[0])
+        alice = Login(stack, port, 2, tokens[1])
+        bob = Login(stack, port, 3, tokens[2])
+        observer = Login(stack, port, 4, tokens[3])
+        admin.sendall(Frame(11) + Frame(12))
+        Expect(admin, 0, forbidden)
+        Expect(admin, 0, forbidden)
+        admin.sendall(Frame(open_type))
+        assert ReadReport(admin, 128)[2] == accepted
+        Order(alice, 1, 1, 8)
+        ReadReport(alice, 129)
+        assert QueryBook(observer, 11) == ([(1, 1, 100, 8)], 1)
+        # A trader may subscribe too; private reports precede its public updates.
+        assert QueryBook(bob, 11) == ([(1, 1, 100, 8)], 1)
+        Order(bob, 1, 2, 3, 2)
+        ReadReport(alice, 130)
+        ReadReport(bob, 130)
+        for client in (observer, bob):
+            Update(client, (2, 2, 1, 1, 100, 5, 3))
+        # Refresh subscription gives an atomic snapshot, without duplicate events.
+        assert QueryBook(observer, 11) == ([(1, 1, 100, 5)], 2)
+        alice.sendall(Frame(cancel_type, struct.pack("!Q", 1)))
+        ReadReport(alice, 131)
+        for client in (observer, bob):
+            Update(client, (3, 3, 1, 1, 100, 0, 0))
+        assert QueryBook(alice) == ([], 3)
+        bob.sendall(Frame(12))
+        assert ReadReport(bob, 128)[2] == accepted
+        # Add, partial IOC with remainder, and empty IOC.
+        Order(alice, 2, 1, 4)
+        ReadReport(alice, 129)
+        Update(observer, (4, 1, 3, 1, 100, 4, 0))
+        Order(bob, 2, 2, 6, 2)
+        ReadReport(alice, 130)
+        ReadReport(bob, 130)
+        ReadReport(bob, 131)
+        Update(observer, (5, 2, 3, 1, 100, 0, 4))
+        Order(bob, 3, 2, 1, 2)
+        ReadReport(bob, 131)
+        # Rejection and unmatched IOC do not consume public event numbers.
+        alice.sendall(Frame(cancel_type, struct.pack("!Q", 99)))
+        assert ReadReport(alice, 128)[2] == order_not_found
+        Order(alice, 3, 1, 2)
+        ReadReport(alice, 129)
+        Update(observer, (6, 1, 6, 1, 100, 2, 0))
+        admin.sendall(Frame(9, struct.pack("!Q", 2)))
+        ReadReport(admin, 128)
+        ReadReport(alice, 131)
+        Update(observer, (7, 3, 6, 1, 100, 0, 0))
+        Order(bob, 4, 1, 1)
+        ReadReport(bob, 129)
+        Update(observer, (8, 1, 7, 1, 100, 1, 0))
+        admin.sendall(Frame(close_type))
+        ReadReport(admin, 128)
+        ReadReport(bob, 131)
+        Update(observer, (9, 3, 7, 1, 100, 0, 0))
+        assert not select.select([observer, alice, bob], [], [], 0.05)[0]
+        process.kill()
+        process.wait(timeout=3)
+    with Server(executable, wal, accounts, workers) as (_, port), contextlib.ExitStack() as stack:
+        admin = Login(stack, port, 1, tokens[0])
+        bob = Login(stack, port, 3, tokens[2])
+        observer = Login(stack, port, 4, tokens[3])
+        admin.sendall(Frame(open_type))
+        ReadReport(admin, 128)
+        Order(bob, 5, 1, 2)
+        ReadReport(bob, 129)
+        assert not select.select([observer], [], [], 0.05)[0], "subscription survived restart"
+        assert QueryBook(observer, 11) == ([(8, 1, 100, 2)], 10)
+        # Subscribe/unsubscribe/subscribe in one TCP write preserves cutover order.
+        observer.sendall(Frame(12) + Frame(11))
+        ReadReport(observer, 128)
+        assert struct.unpack("!BBH", ReadExact(observer, 4)) == (1, 134, 25)
+        assert struct.unpack("!QBQQ", ReadExact(observer, 25)) == (8, 1, 100, 2)
+        assert struct.unpack("!BBH", ReadExact(observer, 4)) == (1, 135, 8)
+        assert struct.unpack("!Q", ReadExact(observer, 8)) == (10,)
+        bob.sendall(Frame(cancel_type, struct.pack("!Q", 5)))
+        ReadReport(bob, 131)
+        Update(observer, (11, 3, 8, 1, 100, 0, 0))
+        observer.shutdown(socket.SHUT_RDWR)
+        observer.close()
+        for _ in range(100):
+            candidate = socket.create_connection(("127.0.0.1", port), timeout=2)
+            candidate.sendall(Frame(login_type, struct.pack("!Q", 4) + tokens[3]))
+            if ReadReport(candidate, 128)[2] == logged_in:
+                observer = stack.enter_context(candidate)
+                break
+            candidate.close()
+        else:
+            raise AssertionError("old subscriber session was not released")
+        Order(bob, 6, 1, 3)
+        ReadReport(bob, 129)
+        assert not select.select([observer], [], [], 0.05)[0], "subscription transferred to new socket"
+        assert QueryBook(observer, 11) == ([(9, 1, 100, 3)], 12)
+
+
 def CheckReportBursts(executable, wal, accounts, tokens):
     with Server(executable, wal, accounts, 1) as (_, port), contextlib.ExitStack() as stack:
         admin = Login(stack, port, 1, tokens[0])
@@ -228,6 +334,23 @@ def CheckReportBursts(executable, wal, accounts, tokens):
             Expect(bob, 198, accepted, index + 66, 131, 2 * index + 2)
         assert QueryOwnOrders(alice, 199) == []
         assert QueryOwnOrders(bob, 200) == []
+        observer = Login(stack, port, 4, tokens[3])
+        assert QueryBook(observer, 11) == ([], 390)
+        admin.sendall(Frame(open_type))
+        ReadReport(admin, 128)
+        for order_id in range(131, 196):
+            SubmitBatch(alice, [order_id])
+            assert struct.unpack("!BBH", ReadExact(observer, 4)) == (1, 136, 42)
+            event = struct.unpack("!QBQBQQQ", ReadExact(observer, 42))
+            assert event[0:2] == (order_id + 260, 1)
+        bob.sendall(Frame(new_order_type, struct.pack("!QIBBQQ", 196, 1, 2, 2, 100, 65 * 8)))
+        for index in range(65):
+            ReadReport(alice, 130)
+            ReadReport(bob, 130)
+            assert struct.unpack("!BBH", ReadExact(observer, 4)) == (1, 136, 42)
+            event = struct.unpack("!QBQBQQQ", ReadExact(observer, 42))
+            assert event[0:2] == (456 + index, 2)
+        assert QueryBook(observer) == ([], 520)
 
 
 def Main(executable):
@@ -245,6 +368,9 @@ def Main(executable):
 
         with Server(executable, wal, accounts, 2) as (process, port), contextlib.ExitStack() as stack:
             bad = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=2))
+            bad.sendall(Frame(11) + Frame(12))
+            Expect(bad, 0, not_auth)
+            Expect(bad, 0, not_auth)
             bad.sendall(Frame(7))
             Expect(bad, 0, not_auth)
             bad.sendall(Frame(6))
@@ -359,6 +485,8 @@ def Main(executable):
         CheckKillSwitch(executable, Path(root) / "kill.wal", accounts, tokens)
         CheckRuleChanges(executable, Path(root) / "limits.wal", accounts, tokens)
         CheckReportBursts(executable, Path(root) / "bursts.wal", accounts, tokens)
+        for workers in (1, 2, 4):
+            CheckSubscription(executable, Path(root) / f"subscription-{workers}.wal", accounts, tokens, workers)
 
 
 if __name__ == "__main__":

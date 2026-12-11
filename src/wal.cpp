@@ -201,6 +201,8 @@ std::uint64_t Wal::Replay(Engine& engine) {
         const auto entry = Decode(record, last_sequence_ + 1);
         // Queries have no state to restore and historical replies are never delivered.
         if (!std::holds_alternative<ListOwnOrders>(entry.command.payload) &&
+            !std::holds_alternative<SubscribeBook>(entry.command.payload) &&
+            !std::holds_alternative<UnsubscribeBook>(entry.command.payload) &&
             !std::holds_alternative<GetBookSnapshot>(entry.command.payload)) {
             engine.Apply(entry);
         }

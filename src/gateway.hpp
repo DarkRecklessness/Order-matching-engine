@@ -44,6 +44,8 @@ private:
     std::mutex sessions_mutex_;
     std::deque<std::shared_ptr<Session>> pending_logins_;
     std::unordered_map<std::uint64_t, std::weak_ptr<Session>> sessions_;
+    // Accessed only by dispatcher_. Weak references bind subscriptions to sockets.
+    std::unordered_map<std::uint64_t, std::weak_ptr<Session>> subscribers_;
 };
 
 }  // namespace ome
