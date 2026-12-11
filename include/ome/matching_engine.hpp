@@ -45,12 +45,15 @@ private:
     };
     struct Trader {
         explicit Trader(std::pmr::memory_resource* pool) : active(pool) {}
+        bool blocked = false;
         std::uint64_t last_id = 0;
         std::pmr::unordered_map<std::uint64_t, Location> active;
     };
 
     std::vector<Report> Place(std::uint64_t owner, const NewOrder& request);
     std::vector<Report> Cancel(std::uint64_t owner, std::uint64_t id);
+    Report RemoveOrder(Location location, CancelReason reason);
+    std::vector<Report> BlockTrader(std::uint64_t admin, std::uint64_t participant);
     BookSnapshot Snapshot() const;
     OwnOrders GetOwnOrders(std::uint64_t owner) const;
     static Report Cancellation(Order& order, CancelReason reason);

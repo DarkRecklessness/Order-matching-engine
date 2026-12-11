@@ -18,6 +18,8 @@ bool ValidRequestSize(Type type, std::size_t size) {
         case Type::Login: return size == login_size;
         case Type::NewOrder: return size == max_command_size;
         case Type::CancelOrder: return size == cancel_size;
+        case Type::KillSwitch:
+        case Type::Unblock: return size == sizeof(std::uint64_t);
         case Type::SetLimits: return size == limits_size;
         case Type::OpenTrading: return size == 0 || size == corridor_size;
         case Type::CloseTrading:
@@ -93,6 +95,13 @@ std::optional<CommandPayload> DecodeCommand(Header header, std::span<const std::
             }
             return CancelOrder{id};
         }
+        case Type::KillSwitch:
+        case Type::Unblock: {
+            const auto target = bytes::Read<std::uint64_t>(body.first<8>());
+            if (target == 0) return std::nullopt;
+            if (header.type == Type::KillSwitch) return KillSwitch{target};
+            return Unblock{target};
+        }
         case Type::OpenTrading: {
             if (body.empty()) return OpenTrading{};
             const auto corridor = ReadCorridor(body);
@@ -135,6 +144,12 @@ EncodedCommand EncodeCommand(const CommandPayload& payload) {
     } else if (const auto* cancel = std::get_if<CancelOrder>(&payload)) {
         result.header = EncodeHeader(Type::CancelOrder, cancel_size);
         bytes::Write(body.first<8>(), cancel->client_order_id);
+    } else if (const auto* kill = std::get_if<KillSwitch>(&payload)) {
+        result.header = EncodeHeader(Type::KillSwitch, 8);
+        bytes::Write(body.first<8>(), kill->participant_id);
+    } else if (const auto* unblock = std::get_if<Unblock>(&payload)) {
+        result.header = EncodeHeader(Type::Unblock, 8);
+        bytes::Write(body.first<8>(), unblock->participant_id);
     } else if (const auto* limits = std::get_if<SetLimits>(&payload)) {
         result.header = EncodeHeader(Type::SetLimits, limits_size);
         WriteCorridor(body, limits->corridor);

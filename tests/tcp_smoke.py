@@ -156,6 +156,54 @@ def CheckRuleChanges(executable, wal, accounts, tokens):
         Expect(trader, 12, accepted, 2, 129)
 
 
+def CheckKillSwitch(executable, wal, accounts, tokens):
+    kill = Frame(9, struct.pack("!Q", 2))
+    unblock = Frame(10, struct.pack("!Q", 2))
+    order = Frame(new_order_type, struct.pack("!QIBBQQ", 100, 1, 1, 1, 100, 8))
+    with Server(executable, wal, accounts, 2) as (process, port), contextlib.ExitStack() as stack:
+        admin = Login(stack, port, 1, tokens[0])
+        alice = Login(stack, port, 2, tokens[1])
+        bob = Login(stack, port, 3, tokens[2])
+        observer = Login(stack, port, 4, tokens[3])
+        for client in (alice, observer):
+            client.sendall(kill + unblock)
+            Expect(client, 0, forbidden)
+            Expect(client, 0, forbidden)
+        for invalid_target in (0, 1, 4, 99):
+            admin.sendall(Frame(9, struct.pack("!Q", invalid_target)))
+            Expect(admin, 0, 2)
+        admin.sendall(Frame(open_type))
+        Expect(admin, 1, accepted)
+        for first in (1, 25, 49):
+            SubmitBatch(alice, range(first, first + 24))
+        SubmitBatch(bob, [1])
+        admin.sendall(kill)
+        Expect(admin, 75, accepted)
+        for index in range(1, 73):
+            assert Expect(alice, 75, accepted, index, 131, index)[-2:] == (8, 3)
+        admin.sendall(kill)
+        Expect(admin, 76, accepted)
+        assert QueryOwnOrders(alice, 77) == []
+        assert QueryBook(observer) == ([(73, 1, 100, 8)], 145)
+        assert not select.select([bob], [], [], 0.05)[0]
+        process.kill()
+        process.wait(timeout=3)
+
+    with Server(executable, wal, accounts, 1) as (_, port), contextlib.ExitStack() as stack:
+        admin = Login(stack, port, 1, tokens[0])
+        alice = Login(stack, port, 2, tokens[1])
+        alice.sendall(order)
+        Expect(alice, 79, 16, 100)
+        admin.sendall(unblock + unblock)
+        Expect(admin, 80, accepted)
+        Expect(admin, 81, accepted)
+
+    with Server(executable, wal, accounts, 1) as (_, port), contextlib.ExitStack() as stack:
+        alice = Login(stack, port, 2, tokens[1])
+        alice.sendall(order)
+        Expect(alice, 82, accepted, 100, 129)
+
+
 def Main(executable):
     with tempfile.TemporaryDirectory() as root:
         wal, accounts = Path(root) / "commands.wal", Path(root) / "accounts"
@@ -282,6 +330,7 @@ def Main(executable):
             Expect(admin, last_sequence + 6, accepted)
             assert QueryBook(alice) == ([], event + len(rows))
 
+        CheckKillSwitch(executable, Path(root) / "kill.wal", accounts, tokens)
         CheckRuleChanges(executable, Path(root) / "limits.wal", accounts, tokens)
 
 

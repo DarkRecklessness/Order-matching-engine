@@ -26,6 +26,30 @@ NewOrder Limit(std::uint64_t id, Side side, std::uint64_t price, std::uint64_t q
     return {id, 1, side, OrderMode::Limit, price, quantity};
 }
 
+TEST(MatchingEngine, BlockSurvivesReopeningAndDoesNotConsumeRejectedOrderId) {
+    Session session;
+    EXPECT_EQ(session.Admin(KillSwitch{2}).size(), 1u);  // Trader has never placed an order.
+    session.Admin(CloseTrading{});
+    session.Admin(OpenTrading{});
+    EXPECT_EQ(session.Trade(2, Limit(7, Side::Sell, 100, 8))[0].status, Status::ParticipantBlocked);
+    session.Admin(Unblock{2});
+    session.Trade(2, Limit(7, Side::Sell, 100, 8));
+    session.Trade(3, Limit(1, Side::Buy, 100, 3));
+    session.Trade(2, Limit(8, Side::Buy, 90, 2));
+    const auto reports = session.Admin(KillSwitch{2});
+    ASSERT_EQ(reports.size(), 3u);
+    EXPECT_EQ(reports[1].client_order_id, 7u);
+    const auto& cancel = std::get<OrderCancelled>(reports[1].event);
+    EXPECT_EQ(cancel.reason, CancelReason::KillSwitch);
+    EXPECT_EQ(cancel.cancelled_quantity, 5u);
+    EXPECT_EQ(cancel.order.remaining_quantity, 0u);
+    EXPECT_EQ(reports[2].client_order_id, 8u);
+    EXPECT_EQ(session.Admin(KillSwitch{2}).size(), 1u);
+    session.Admin(Unblock{2});
+    EXPECT_EQ(session.Trade(2, Limit(7, Side::Sell, 100, 8))[0].status, Status::DuplicateOrder);
+    EXPECT_EQ(session.Trade(2, CancelOrder{8})[0].status, Status::OrderNotFound);
+}
+
 TEST(MatchingEngine, AdminLimitsAffectSubsequentAdmissionsOnly) {
     Session session;
     session.Admin(CloseTrading{});

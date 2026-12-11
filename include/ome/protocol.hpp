@@ -26,6 +26,8 @@ enum class Type : std::uint8_t {
     ListOwnOrders = 6,
     GetBookSnapshot = 7,
     SetLimits = 8,
+    KillSwitch = 9,
+    Unblock = 10,
     Reply = 128,
     AcceptedReport = 129,
     ExecutionReport = 130,

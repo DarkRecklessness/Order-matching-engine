@@ -70,6 +70,14 @@ std::vector<Report> MatchingEngine::Apply(const SequencedCommand& entry) {
         reports.push_back({actor.id, Status::Accepted, 0, Snapshot()});
         return reports;
     }
+    if (const auto* kill = std::get_if<KillSwitch>(&payload)) {
+        return BlockTrader(actor.id, kill->participant_id);
+    }
+    if (const auto* unblock = std::get_if<Unblock>(&payload)) {
+        const auto trader = traders_.find(unblock->participant_id);
+        if (trader != traders_.end()) trader->second.blocked = false;
+        return {{actor.id, Status::Accepted, 0}};
+    }
     if (const auto* limits = std::get_if<SetLimits>(&payload)) {
         if (!limits->corridor.Valid()) return {{actor.id, Status::InvalidMessage, 0}};
         rules_ = {limits->corridor.min_price, limits->corridor.max_price, limits->max_quantity, limits->max_open};
@@ -97,6 +105,7 @@ std::vector<Report> MatchingEngine::Place(std::uint64_t owner, const NewOrder& r
         return {{owner, Status::TradingClosed, id}};
     }
     auto& trader = traders_.try_emplace(owner, &pool_).first->second;
+    if (trader.blocked) return {{owner, Status::ParticipantBlocked, id}};
     if (id <= trader.last_id) {
         return {{owner, Status::DuplicateOrder, id}};
     }
@@ -218,17 +227,39 @@ std::vector<Report> MatchingEngine::Cancel(std::uint64_t owner, std::uint64_t id
     if (found == active.end()) {
         return {{owner, Status::OrderNotFound, id}};
     }
-    const auto [level, order] = found->second;
+    auto report = RemoveOrder(found->second, CancelReason::UserRequest);
+    active.erase(found);
+    return {report};
+}
+
+Report MatchingEngine::RemoveOrder(Location location, CancelReason reason) {
+    const auto [level, order] = location;
     auto& book = order->state.side == Side::Buy ? bids_ : asks_;
     ++last_book_event_;
     level->second.quantity -= order->state.remaining_quantity;
-    auto report = Cancellation(*order, CancelReason::UserRequest);
-    active.erase(found);
+    auto report = Cancellation(*order, reason);
     level->second.orders.erase(order);
     if (level->second.orders.empty()) {
         book.erase(level);
     }
-    return {report};
+    return report;
+}
+
+std::vector<Report> MatchingEngine::BlockTrader(std::uint64_t admin, std::uint64_t participant) {
+    auto& trader = traders_.try_emplace(participant, &pool_).first->second;
+    trader.blocked = true;
+    std::vector<Report> reports;
+    reports.reserve(1 + trader.active.size());
+    reports.push_back({admin, Status::Accepted, 0});
+    for (const auto& [id, location] : trader.active) {
+        reports.push_back(RemoveOrder(location, CancelReason::KillSwitch));
+    }
+    trader.active.clear();
+    // Hash iteration order is not part of the private report protocol.
+    std::sort(reports.begin() + 1, reports.end(), [](const Report& a, const Report& b) {
+        return a.client_order_id < b.client_order_id;
+    });
+    return reports;
 }
 
 void MatchingEngine::Clear(Book& book, std::vector<Report>& reports) {

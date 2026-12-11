@@ -123,6 +123,13 @@ private:
             Reply(Status::Forbidden, ClientOrderId(*payload));
             return;
         }
+        const auto* kill = std::get_if<KillSwitch>(&*payload);
+        const auto* unblock = std::get_if<Unblock>(&*payload);
+        if ((kill && !gateway_.accounts_.IsTrader(kill->participant_id)) ||
+            (unblock && !gateway_.accounts_.IsTrader(unblock->participant_id))) {
+            Reply(Status::InvalidMessage);
+            return;
+        }
         if (!gateway_.pipeline_.Submit(Command{*actor_, *payload})) {
             Reply(Status::Busy, ClientOrderId(*payload));
         }
@@ -316,12 +323,33 @@ void Gateway::DispatchResults() {
         if (!result) {
             break;
         }
-        std::uint32_t index = 0;
-        for (const auto& report : result->reports) {
-            if (const auto session = Find(report.recipient)) {
-                session->Deliver(protocol::EncodeReport(result->sequence, index, report));
+        const auto reports = std::span(result->reports);
+        for (std::size_t first = 0; first < reports.size();) {
+            const auto recipient = reports[first].recipient;
+            auto end = first + 1;
+            // One mass cancellation must not exhaust the socket queue merely by
+            // producing more frames than the number of pending write slots.
+            if (std::holds_alternative<OrderCancelled>(reports[first].event)) {
+                while (end < reports.size() && reports[end].recipient == recipient &&
+                       std::holds_alternative<OrderCancelled>(reports[end].event)) {
+                    ++end;
+                }
             }
-            ++index;
+            if (const auto session = Find(recipient)) {
+                if (end == first + 1) {
+                    session->Deliver(protocol::EncodeReport(result->sequence, first, reports[first]));
+                } else {
+                    std::vector<std::uint8_t> batch;
+                    batch.reserve((end - first) * (protocol::header_size + protocol::cancelled_size));
+                    for (auto index = first; index < end; ++index) {
+                        const auto frame = std::get<protocol::ReplyFrame>(
+                            protocol::EncodeReport(result->sequence, index, reports[index]));
+                        batch.insert(batch.end(), frame.bytes.begin(), frame.bytes.begin() + frame.size);
+                    }
+                    session->Deliver(std::move(batch));
+                }
+            }
+            first = end;
         }
     }
     dispatch_scheduled_ = false;

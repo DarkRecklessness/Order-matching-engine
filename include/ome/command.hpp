@@ -45,10 +45,12 @@ struct SetLimits {
     std::uint64_t max_quantity;
     std::uint32_t max_open;
 };
+struct KillSwitch { std::uint64_t participant_id; };
+struct Unblock { std::uint64_t participant_id; };
 struct CloseTrading {};
 struct ListOwnOrders {};
 struct GetBookSnapshot {};
-using CommandPayload = std::variant<NewOrder, CancelOrder, OpenTrading, CloseTrading, ListOwnOrders, GetBookSnapshot, SetLimits>;
+using CommandPayload = std::variant<NewOrder, CancelOrder, OpenTrading, CloseTrading, ListOwnOrders, GetBookSnapshot, SetLimits, KillSwitch, Unblock>;
 
 struct Command {
     Actor actor;
@@ -76,10 +78,11 @@ enum class Status : std::uint8_t {
     Accepted = 13,
     PriceOutsideCorridor = 14,
     QuantityLimit = 15,
+    ParticipantBlocked = 16,
 };
 
 enum class LiquidityRole : std::uint8_t { Maker = 0, Taker = 1 };
-enum class CancelReason : std::uint8_t { UserRequest = 0, IocRemainder = 1, TradingClosed = 2 };
+enum class CancelReason : std::uint8_t { UserRequest = 0, IocRemainder = 1, TradingClosed = 2, KillSwitch = 3 };
 
 // State of the recipient's order immediately after this event.
 struct ReportedOrder {

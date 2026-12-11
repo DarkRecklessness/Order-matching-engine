@@ -58,6 +58,11 @@ Accounts::Accounts(const std::filesystem::path& path) {
     }
 }
 
+bool Accounts::IsTrader(std::uint64_t participant) const {
+    const auto account = accounts_.find(participant);
+    return account != accounts_.end() && account->second.role == Role::Trader;
+}
+
 std::optional<Actor> Accounts::Authenticate(const protocol::Login& login) const {
     const auto account = accounts_.find(login.participant_id);
     if (account == accounts_.end()) {
