@@ -118,6 +118,44 @@ def QueryBook(connection):
         rows.append(struct.unpack("!QBQQ", body))
 
 
+def CheckRuleChanges(executable, wal, accounts, tokens):
+    def Buy(order_id, price, quantity):
+        return Frame(new_order_type, struct.pack("!QIBBQQ", order_id, 1, 1, 1, price, quantity))
+
+    limits = Frame(8, struct.pack("!QQQI", 100, 105, 3, 1))
+    with Server(executable, wal, accounts, 2) as (process, port), contextlib.ExitStack() as stack:
+        admin = Login(stack, port, 1, tokens[0])
+        trader = Login(stack, port, 2, tokens[1])
+        observer = Login(stack, port, 4, tokens[3])
+        for client in (trader, observer):
+            client.sendall(limits)
+            Expect(client, 0, forbidden)
+        admin.sendall(Frame(open_type, struct.pack("!QQ", 90, 110)))
+        Expect(admin, 1, accepted)
+        trader.sendall(Buy(1, 89, 8) + Buy(1, 90, 8))
+        Expect(trader, 2, 14, 1)
+        Expect(trader, 3, accepted, 1, 129)
+        admin.sendall(Frame(8, struct.pack("!QQQI", 110, 90, 3, 1)) + limits)
+        Expect(admin, 0, 2)  # InvalidMessage before sequencing
+        Expect(admin, 4, accepted)
+        trader.sendall(Buy(2, 90, 1) + Buy(2, 100, 4) + Buy(2, 100, 3))
+        Expect(trader, 5, 14, 2)
+        Expect(trader, 6, 15, 2)
+        Expect(trader, 7, 12, 2)
+        process.kill()
+        process.wait(timeout=3)
+
+    with Server(executable, wal, accounts, 1) as (_, port), contextlib.ExitStack() as stack:
+        trader = Login(stack, port, 2, tokens[1])
+        trader.sendall(Buy(2, 90, 1) + Buy(2, 100, 4) + Buy(2, 100, 3))
+        Expect(trader, 8, 14, 2)
+        Expect(trader, 9, 15, 2)
+        Expect(trader, 10, 12, 2)
+        trader.sendall(Frame(cancel_type, struct.pack("!Q", 1)) + Buy(2, 105, 3))
+        assert Expect(trader, 11, accepted, 1, 131)[-2:] == (8, 0)
+        Expect(trader, 12, accepted, 2, 129)
+
+
 def Main(executable):
     with tempfile.TemporaryDirectory() as root:
         wal, accounts = Path(root) / "commands.wal", Path(root) / "accounts"
@@ -243,6 +281,8 @@ def Main(executable):
             admin.sendall(Frame(open_type))
             Expect(admin, last_sequence + 6, accepted)
             assert QueryBook(alice) == ([], event + len(rows))
+
+        CheckRuleChanges(executable, Path(root) / "limits.wal", accounts, tokens)
 
 
 if __name__ == "__main__":

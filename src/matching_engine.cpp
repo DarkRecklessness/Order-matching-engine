@@ -70,12 +70,24 @@ std::vector<Report> MatchingEngine::Apply(const SequencedCommand& entry) {
         reports.push_back({actor.id, Status::Accepted, 0, Snapshot()});
         return reports;
     }
-    open_ = std::holds_alternative<OpenTrading>(payload);
-    std::vector<Report> reports{{actor.id, Status::Accepted, 0}};
-    if (!open_) {
-        Clear(bids_, reports);
-        Clear(asks_, reports);
+    if (const auto* limits = std::get_if<SetLimits>(&payload)) {
+        if (!limits->corridor.Valid()) return {{actor.id, Status::InvalidMessage, 0}};
+        rules_ = {limits->corridor.min_price, limits->corridor.max_price, limits->max_quantity, limits->max_open};
+        return {{actor.id, Status::Accepted, 0}};
     }
+    if (const auto* open = std::get_if<OpenTrading>(&payload)) {
+        if (open->corridor) {
+            if (!open->corridor->Valid()) return {{actor.id, Status::InvalidMessage, 0}};
+            rules_.min_price = open->corridor->min_price;
+            rules_.max_price = open->corridor->max_price;
+        }
+        open_ = true;
+        return {{actor.id, Status::Accepted, 0}};
+    }
+    open_ = false;
+    std::vector<Report> reports{{actor.id, Status::Accepted, 0}};
+    Clear(bids_, reports);
+    Clear(asks_, reports);
     return reports;
 }
 

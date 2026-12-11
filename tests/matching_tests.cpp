@@ -26,6 +26,25 @@ NewOrder Limit(std::uint64_t id, Side side, std::uint64_t price, std::uint64_t q
     return {id, 1, side, OrderMode::Limit, price, quantity};
 }
 
+TEST(MatchingEngine, AdminLimitsAffectSubsequentAdmissionsOnly) {
+    Session session;
+    session.Admin(CloseTrading{});
+    EXPECT_EQ(session.Admin(SetLimits{{90, 110}, 8, 2})[0].status, Status::Accepted);
+    EXPECT_EQ(session.Trade(2, Limit(10, Side::Buy, 95, 8))[0].status, Status::TradingClosed);
+    EXPECT_EQ(session.Admin(OpenTrading{PriceCorridor{95, 105}})[0].status, Status::Accepted);
+    EXPECT_EQ(session.Trade(2, Limit(10, Side::Buy, 94, 8))[0].status, Status::PriceOutsideCorridor);
+    EXPECT_EQ(session.Trade(2, Limit(10, Side::Buy, 95, 8))[0].status, Status::Accepted);
+    EXPECT_EQ(session.Trade(3, SetLimits{{1, 200}, 100, 100})[0].status, Status::Forbidden);
+    EXPECT_EQ(session.Admin(SetLimits{{100, 101}, 3, 1})[0].status, Status::Accepted);
+    EXPECT_EQ(session.Admin(SetLimits{{101, 100}, 0, 0})[0].status, Status::InvalidMessage);
+    EXPECT_EQ(session.Trade(2, Limit(11, Side::Buy, 95, 1))[0].status, Status::PriceOutsideCorridor);
+    EXPECT_EQ(session.Trade(2, Limit(11, Side::Buy, 100, 4))[0].status, Status::QuantityLimit);
+    EXPECT_EQ(session.Trade(2, Limit(11, Side::Buy, 100, 3))[0].status, Status::OrderLimit);
+    const auto cancel = session.Trade(2, CancelOrder{10});
+    EXPECT_EQ(std::get<OrderCancelled>(cancel[0].event).cancelled_quantity, 8u);
+    EXPECT_EQ(session.Trade(2, Limit(11, Side::Buy, 101, 3))[0].status, Status::Accepted);
+}
+
 TEST(MatchingEngine, PublicSnapshotPreservesPriceTimeAndIsIndependentOfOwners) {
     const auto populate = [](Session& session, std::uint64_t a, std::uint64_t b) {
         session.Trade(a, Limit(10, Side::Buy, 95, 4));

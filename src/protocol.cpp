@@ -10,25 +10,30 @@ namespace {
 
 inline constexpr std::size_t cancel_size = 8;
 
-std::optional<std::size_t> RequestSize(Type type) {
+constexpr std::size_t corridor_size = 16;
+constexpr std::size_t limits_size = corridor_size + 8 + 4;
+
+bool ValidRequestSize(Type type, std::size_t size) {
     switch (type) {
-        case Type::Login: return login_size;
-        case Type::NewOrder: return max_command_size;
-        case Type::CancelOrder: return cancel_size;
-        case Type::OpenTrading:
+        case Type::Login: return size == login_size;
+        case Type::NewOrder: return size == max_command_size;
+        case Type::CancelOrder: return size == cancel_size;
+        case Type::SetLimits: return size == limits_size;
+        case Type::OpenTrading: return size == 0 || size == corridor_size;
         case Type::CloseTrading:
         case Type::ListOwnOrders:
-        case Type::GetBookSnapshot: return 0;
-        case Type::Reply:
-        case Type::AcceptedReport:
-        case Type::ExecutionReport:
-        case Type::CancelledReport:
-        case Type::ActiveOrderRow:
-        case Type::OwnOrdersEnd:
-        case Type::BookRow:
-        case Type::BookEnd: return std::nullopt;
+        case Type::GetBookSnapshot: return size == 0;
+        default: return false;
     }
-    return std::nullopt;
+}
+
+PriceCorridor ReadCorridor(std::span<const std::uint8_t> body) {
+    return {bytes::Read<std::uint64_t>(body.first<8>()), bytes::Read<std::uint64_t>(body.subspan<8, 8>())};
+}
+
+void WriteCorridor(std::span<std::uint8_t> body, PriceCorridor corridor) {
+    bytes::Write(body.first<8>(), corridor.min_price);
+    bytes::Write(body.subspan<8, 8>(), corridor.max_price);
 }
 
 HeaderBytes EncodeHeader(Type type, std::uint16_t size) {
@@ -42,7 +47,7 @@ HeaderBytes EncodeHeader(Type type, std::uint16_t size) {
 std::optional<Header> DecodeHeader(HeaderBytes header) {
     const auto type = static_cast<Type>(header[1]);
     const auto size = bytes::Read<std::uint16_t>(std::span(header).last<2>());
-    if (header[0] != version || RequestSize(type) != size) {
+    if (header[0] != version || !ValidRequestSize(type, size)) {
         return std::nullopt;
     }
     return Header{type, size};
@@ -58,7 +63,7 @@ std::optional<Login> DecodeLogin(std::span<const std::uint8_t> body) {
 }
 
 std::optional<CommandPayload> DecodeCommand(Header header, std::span<const std::uint8_t> body) {
-    if (body.size() != header.size || RequestSize(header.type) != header.size) {
+    if (body.size() != header.size || !ValidRequestSize(header.type, header.size)) {
         return std::nullopt;
     }
     switch (header.type) {
@@ -88,7 +93,18 @@ std::optional<CommandPayload> DecodeCommand(Header header, std::span<const std::
             }
             return CancelOrder{id};
         }
-        case Type::OpenTrading: return OpenTrading{};
+        case Type::OpenTrading: {
+            if (body.empty()) return OpenTrading{};
+            const auto corridor = ReadCorridor(body);
+            if (!corridor.Valid()) return std::nullopt;
+            return OpenTrading{corridor};
+        }
+        case Type::SetLimits: {
+            const auto corridor = ReadCorridor(body);
+            if (!corridor.Valid()) return std::nullopt;
+            return SetLimits{corridor, bytes::Read<std::uint64_t>(body.subspan<16, 8>()),
+                             bytes::Read<std::uint32_t>(body.last<4>())};
+        }
         case Type::CloseTrading: return CloseTrading{};
         case Type::ListOwnOrders: return ListOwnOrders{};
         case Type::GetBookSnapshot: return GetBookSnapshot{};
@@ -119,14 +135,20 @@ EncodedCommand EncodeCommand(const CommandPayload& payload) {
     } else if (const auto* cancel = std::get_if<CancelOrder>(&payload)) {
         result.header = EncodeHeader(Type::CancelOrder, cancel_size);
         bytes::Write(body.first<8>(), cancel->client_order_id);
+    } else if (const auto* limits = std::get_if<SetLimits>(&payload)) {
+        result.header = EncodeHeader(Type::SetLimits, limits_size);
+        WriteCorridor(body, limits->corridor);
+        bytes::Write(body.subspan<16, 8>(), limits->max_quantity);
+        bytes::Write(body.subspan<24, 4>(), limits->max_open);
+    } else if (const auto* open = std::get_if<OpenTrading>(&payload)) {
+        result.header = EncodeHeader(Type::OpenTrading, open->corridor ? corridor_size : 0);
+        if (open->corridor) WriteCorridor(body, *open->corridor);
     } else if (std::holds_alternative<GetBookSnapshot>(payload)) {
         result.header = EncodeHeader(Type::GetBookSnapshot, 0);
     } else if (std::holds_alternative<ListOwnOrders>(payload)) {
         result.header = EncodeHeader(Type::ListOwnOrders, 0);
     } else {
-        const auto type = std::holds_alternative<OpenTrading>(payload) ? Type::OpenTrading
-                                                                      : Type::CloseTrading;
-        result.header = EncodeHeader(type, 0);
+        result.header = EncodeHeader(Type::CloseTrading, 0);
     }
     return result;
 }

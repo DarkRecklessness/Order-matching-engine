@@ -25,6 +25,7 @@ enum class Type : std::uint8_t {
     CloseTrading = 5,
     ListOwnOrders = 6,
     GetBookSnapshot = 7,
+    SetLimits = 8,
     Reply = 128,
     AcceptedReport = 129,
     ExecutionReport = 130,

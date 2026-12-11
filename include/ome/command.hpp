@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <variant>
 #include <vector>
 
@@ -28,11 +29,26 @@ struct CancelOrder {
     std::uint64_t client_order_id;
 };
 
-struct OpenTrading {};
+struct PriceCorridor {
+    std::uint64_t min_price;
+    std::uint64_t max_price;
+
+    bool Valid() const { return min_price != 0 && min_price <= max_price; }
+};
+
+struct OpenTrading {
+    std::optional<PriceCorridor> corridor{};
+};
+
+struct SetLimits {
+    PriceCorridor corridor;
+    std::uint64_t max_quantity;
+    std::uint32_t max_open;
+};
 struct CloseTrading {};
 struct ListOwnOrders {};
 struct GetBookSnapshot {};
-using CommandPayload = std::variant<NewOrder, CancelOrder, OpenTrading, CloseTrading, ListOwnOrders, GetBookSnapshot>;
+using CommandPayload = std::variant<NewOrder, CancelOrder, OpenTrading, CloseTrading, ListOwnOrders, GetBookSnapshot, SetLimits>;
 
 struct Command {
     Actor actor;
