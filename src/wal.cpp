@@ -199,7 +199,10 @@ std::uint64_t Wal::Replay(Engine& engine) {
         Record record{};
         ReadAt(fd_, offset, record);
         const auto entry = Decode(record, last_sequence_ + 1);
-        engine.Apply(entry);
+        // Queries have no state to restore and historical replies are never delivered.
+        if (!std::holds_alternative<ListOwnOrders>(entry.command.payload)) {
+            engine.Apply(entry);
+        }
         last_sequence_ = entry.sequence;
         offset += record_size;
     }

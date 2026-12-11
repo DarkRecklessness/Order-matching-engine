@@ -23,10 +23,13 @@ enum class Type : std::uint8_t {
     CancelOrder = 3,
     OpenTrading = 4,
     CloseTrading = 5,
+    ListOwnOrders = 6,
     Reply = 128,
     AcceptedReport = 129,
     ExecutionReport = 130,
     CancelledReport = 131,
+    ActiveOrderRow = 132,
+    OwnOrdersEnd = 133,
 };
 
 using HeaderBytes = std::array<std::uint8_t, header_size>;
@@ -63,6 +66,8 @@ EncodedCommand EncodeCommand(const CommandPayload& payload);
 ReplyFrame EncodeReply(std::uint64_t sequence, std::uint32_t index, Status status,
                        std::uint64_t client_order_id = 0);
 
-ReplyFrame EncodeReport(std::uint64_t sequence, std::uint32_t index, const Report& report);
+// Keep ordinary replies inline; a list is a single queued write of multiple wire frames.
+using OutboundMessage = std::variant<ReplyFrame, std::vector<std::uint8_t>>;
+OutboundMessage EncodeReport(std::uint64_t sequence, std::uint32_t index, const Report& report);
 
 }  // namespace ome::protocol

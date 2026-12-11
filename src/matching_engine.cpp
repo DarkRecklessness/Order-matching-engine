@@ -60,6 +60,11 @@ std::vector<Report> MatchingEngine::Apply(const SequencedCommand& entry) {
     if (const auto* cancel = std::get_if<CancelOrder>(&payload)) {
         return Cancel(actor.id, cancel->client_order_id);
     }
+    if (std::holds_alternative<ListOwnOrders>(payload)) {
+        std::vector<Report> reports;
+        reports.push_back({actor.id, Status::Accepted, 0, GetOwnOrders(actor.id)});
+        return reports;
+    }
     open_ = std::holds_alternative<OpenTrading>(payload);
     std::vector<Report> reports{{actor.id, Status::Accepted, 0}};
     if (!open_) {
@@ -145,6 +150,19 @@ std::vector<Report> MatchingEngine::Place(std::uint64_t owner, const NewOrder& r
         reports.push_back({owner, Status::Accepted, id, OrderAccepted{incoming.state}});
     }
     return reports;
+}
+
+OwnOrders MatchingEngine::GetOwnOrders(std::uint64_t owner) const {
+    OwnOrders result;
+    const auto trader = traders_.find(owner);
+    if (trader != traders_.end()) {
+        result.entries.reserve(trader->second.active.size());
+        for (const auto& [id, location] : trader->second.active) {
+            result.entries.push_back({id, location.order->state});
+        }
+        std::ranges::sort(result.entries, {}, &ActiveOrder::client_order_id);
+    }
+    return result;
 }
 
 Report MatchingEngine::Cancellation(Order& order, CancelReason reason) {

@@ -51,6 +51,7 @@ private:
 
     std::vector<Report> Place(std::uint64_t owner, const NewOrder& request);
     std::vector<Report> Cancel(std::uint64_t owner, std::uint64_t id);
+    OwnOrders GetOwnOrders(std::uint64_t owner) const;
     static Report Cancellation(Order& order, CancelReason reason);
     void Clear(Book& book, std::vector<Report>& reports);
 

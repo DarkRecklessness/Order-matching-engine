@@ -91,6 +91,21 @@ def SubmitBatch(connection, order_ids):
     return sequences
 
 
+def QueryOwnOrders(connection, sequence):
+    connection.sendall(Frame(6))
+    rows = []
+    while True:
+        version, kind, size = struct.unpack("!BBH", ReadExact(connection, 4))
+        assert version == 1 and (kind, size) in {(132, 58), (133, 21)}
+        body = ReadExact(connection, size)
+        seq, index, status, client_id = struct.unpack_from("!QIBQ", body)
+        assert (seq, index, status) == (sequence, len(rows), accepted)
+        if kind == 133:
+            assert client_id == 0
+            return rows
+        rows.append((client_id, *struct.unpack_from("!QIBQQQ", body, 21)))
+
+
 def Main(executable):
     with tempfile.TemporaryDirectory() as root:
         wal, accounts = Path(root) / "commands.wal", Path(root) / "accounts"
@@ -106,6 +121,8 @@ def Main(executable):
 
         with Server(executable, wal, accounts, 2) as (process, port), contextlib.ExitStack() as stack:
             bad = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=2))
+            bad.sendall(Frame(6))
+            Expect(bad, 0, not_auth)
             bad.sendall(order)
             Expect(bad, 0, not_auth)
             bad.sendall(Frame(login_type, struct.pack("!Q", 1) + bytes(32)))
@@ -115,6 +132,8 @@ def Main(executable):
             admin = Login(stack, port, 1, tokens[0])
             alice = Login(stack, port, 2, tokens[1])
             bob = Login(stack, port, 3, tokens[2])
+            admin.sendall(Frame(6))
+            Expect(admin, 0, forbidden)
             alice.sendall(Frame(open_type))
             Expect(alice, 0, forbidden)
             admin.sendall(order + cancel)
@@ -147,6 +166,19 @@ def Main(executable):
             last_sequence = 5 + len(order_ids) * 2
             assert sorted(sequences) == list(range(6, last_sequence + 1))
 
+            # A complete response must fit even when there are more rows than the
+            # 64 independently queued writes allowed for a slow client.
+            for start in (124, 148):
+                SubmitBatch(alice, range(start, start + 24))
+                last_sequence += 24
+            alice_rows = QueryOwnOrders(alice, last_sequence + 1)
+            bob_rows = QueryOwnOrders(bob, last_sequence + 2)
+            last_sequence += 2
+            assert alice_rows[0] == (42, 1, 1, 1, 100, 8, 5)
+            assert [row[0] for row in alice_rows[1:]] == list(range(100, 172))
+            assert [row[0] for row in bob_rows] == [44, *order_ids]
+            assert not ({row[1] for row in alice_rows} & {row[1] for row in bob_rows})
+
             process.kill()
             process.wait(timeout=3)
 
@@ -154,6 +186,8 @@ def Main(executable):
             admin = Login(stack, port, 1, tokens[0])
             alice = Login(stack, port, 2, tokens[1])
             bob = Login(stack, port, 3, tokens[2])
+            assert QueryOwnOrders(alice, last_sequence + 1) == alice_rows
+            last_sequence += 1
             alice.sendall(order)
             Expect(alice, last_sequence + 1, duplicate, 42)
             alice.sendall(cancel)
@@ -177,8 +211,9 @@ def Main(executable):
             assert "participant=2 role=trader command=4 reason=forbidden" in process.stderr.readline()
 
             admin = Login(stack, port, 1, tokens[0])
+            assert QueryOwnOrders(alice, last_sequence + 5) == []
             admin.sendall(Frame(open_type))
-            Expect(admin, last_sequence + 5, accepted)
+            Expect(admin, last_sequence + 6, accepted)
 
 
 if __name__ == "__main__":

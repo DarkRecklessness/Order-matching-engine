@@ -30,7 +30,8 @@ struct CancelOrder {
 
 struct OpenTrading {};
 struct CloseTrading {};
-using CommandPayload = std::variant<NewOrder, CancelOrder, OpenTrading, CloseTrading>;
+struct ListOwnOrders {};
+using CommandPayload = std::variant<NewOrder, CancelOrder, OpenTrading, CloseTrading, ListOwnOrders>;
 
 struct Command {
     Actor actor;
@@ -91,13 +92,22 @@ struct OrderCancelled {
     CancelReason reason;
 };
 
+struct ActiveOrder {
+    std::uint64_t client_order_id;
+    ReportedOrder order;
+};
+
+struct OwnOrders {
+    std::vector<ActiveOrder> entries;
+};
+
 struct Report {
     std::uint64_t recipient;
     Status status;
     std::uint64_t client_order_id;
     // Status-only for command acknowledgements and rejections. Successful order
     // events use Status::Accepted and carry only the recipient's order details.
-    std::variant<std::monostate, OrderAccepted, OrderExecution, OrderCancelled> event{};
+    std::variant<std::monostate, OrderAccepted, OrderExecution, OrderCancelled, OwnOrders> event{};
 };
 
 struct CommandResult {
@@ -117,7 +127,8 @@ inline std::uint64_t ClientOrderId(const CommandPayload& payload) {
 
 inline bool IsAuthorized(Role role, const CommandPayload& payload) {
     const bool trading_command = std::holds_alternative<NewOrder>(payload) ||
-                                 std::holds_alternative<CancelOrder>(payload);
+                                 std::holds_alternative<CancelOrder>(payload) ||
+                                 std::holds_alternative<ListOwnOrders>(payload);
     return trading_command ? role == Role::Trader : role == Role::Admin;
 }
 

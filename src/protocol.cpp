@@ -16,11 +16,14 @@ std::optional<std::size_t> RequestSize(Type type) {
         case Type::NewOrder: return max_command_size;
         case Type::CancelOrder: return cancel_size;
         case Type::OpenTrading:
-        case Type::CloseTrading: return 0;
+        case Type::CloseTrading:
+        case Type::ListOwnOrders: return 0;
         case Type::Reply:
         case Type::AcceptedReport:
         case Type::ExecutionReport:
-        case Type::CancelledReport: return std::nullopt;
+        case Type::CancelledReport:
+        case Type::ActiveOrderRow:
+        case Type::OwnOrdersEnd: return std::nullopt;
     }
     return std::nullopt;
 }
@@ -84,11 +87,14 @@ std::optional<CommandPayload> DecodeCommand(Header header, std::span<const std::
         }
         case Type::OpenTrading: return OpenTrading{};
         case Type::CloseTrading: return CloseTrading{};
+        case Type::ListOwnOrders: return ListOwnOrders{};
         case Type::Login:
         case Type::Reply:
         case Type::AcceptedReport:
         case Type::ExecutionReport:
-        case Type::CancelledReport: return std::nullopt;
+        case Type::CancelledReport:
+        case Type::ActiveOrderRow:
+        case Type::OwnOrdersEnd: return std::nullopt;
     }
     return std::nullopt;
 }
@@ -107,6 +113,8 @@ EncodedCommand EncodeCommand(const CommandPayload& payload) {
     } else if (const auto* cancel = std::get_if<CancelOrder>(&payload)) {
         result.header = EncodeHeader(Type::CancelOrder, cancel_size);
         bytes::Write(body.first<8>(), cancel->client_order_id);
+    } else if (std::holds_alternative<ListOwnOrders>(payload)) {
+        result.header = EncodeHeader(Type::ListOwnOrders, 0);
     } else {
         const auto type = std::holds_alternative<OpenTrading>(payload) ? Type::OpenTrading
                                                                       : Type::CloseTrading;
@@ -146,7 +154,7 @@ ReplyFrame EncodeReply(std::uint64_t sequence, std::uint32_t index, Status statu
     return MakeReply(Type::Reply, reply_size, sequence, index, status, client_order_id);
 }
 
-ReplyFrame EncodeReport(std::uint64_t sequence, std::uint32_t index, const Report& report) {
+OutboundMessage EncodeReport(std::uint64_t sequence, std::uint32_t index, const Report& report) {
     const auto order_frame = [&](Type type, std::uint16_t size, const ReportedOrder& order) {
         auto frame = MakeReply(type, size, sequence, index, report.status, report.client_order_id);
         WriteOrder(frame, order);
@@ -169,6 +177,21 @@ ReplyFrame EncodeReport(std::uint64_t sequence, std::uint32_t index, const Repor
         bytes::Write(tail.first<8>(), cancel->cancelled_quantity);
         tail[8] = static_cast<std::uint8_t>(cancel->reason);
         return frame;
+    }
+    if (const auto* orders = std::get_if<OwnOrders>(&report.event)) {
+        std::vector<std::uint8_t> message;
+        message.reserve(orders->entries.size() * (header_size + accepted_size) + header_size + reply_size);
+        const auto append = [&](const ReplyFrame& frame) {
+            message.insert(message.end(), frame.bytes.begin(), frame.bytes.begin() + frame.size);
+        };
+        for (const auto& entry : orders->entries) {
+            auto frame = MakeReply(Type::ActiveOrderRow, accepted_size, sequence, index++, report.status,
+                                   entry.client_order_id);
+            WriteOrder(frame, entry.order);
+            append(frame);
+        }
+        append(MakeReply(Type::OwnOrdersEnd, reply_size, sequence, index, report.status, 0));
+        return message;
     }
     return EncodeReply(sequence, index, report.status, report.client_order_id);
 }

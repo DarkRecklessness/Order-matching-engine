@@ -34,10 +34,10 @@ public:
         });
     }
 
-    void Deliver(protocol::ReplyFrame frame) {
+    void Deliver(protocol::OutboundMessage frame) {
         if (ReserveReply()) {
-            asio::post(strand_, [self = shared_from_this(), frame] {
-                self->EnqueueReserved(frame);
+            asio::post(strand_, [self = shared_from_this(), frame = std::move(frame)]() mutable {
+                self->EnqueueReserved(std::move(frame));
             });
         }
     }
@@ -169,19 +169,23 @@ private:
         return false;
     }
 
-    void EnqueueReserved(protocol::ReplyFrame frame) {
+    void EnqueueReserved(protocol::OutboundMessage frame) {
         if (closing_) {
             pending_replies_.fetch_sub(1);
             return;
         }
-        replies_.push_back(frame);
+        replies_.push_back(std::move(frame));
         if (replies_.size() == 1) {
             WriteReply();
         }
     }
 
     void WriteReply() {
-        asio::async_write(socket_, asio::buffer(replies_.front().bytes.data(), replies_.front().size), asio::bind_executor(strand_,
+        const auto& message = replies_.front();
+        const auto* frame = std::get_if<protocol::ReplyFrame>(&message);
+        const auto buffer = frame ? asio::buffer(frame->bytes.data(), frame->size)
+                                  : asio::buffer(std::get<std::vector<std::uint8_t>>(message));
+        asio::async_write(socket_, buffer, asio::bind_executor(strand_,
             [self = shared_from_this()](asio::error_code error, std::size_t) {
                 self->replies_.pop_front();
                 self->pending_replies_.fetch_sub(1);
@@ -217,7 +221,7 @@ private:
     std::optional<Actor> actor_;
     protocol::HeaderBytes header_{};
     std::array<std::uint8_t, protocol::login_size> body_{};
-    std::deque<protocol::ReplyFrame> replies_;
+    std::deque<protocol::OutboundMessage> replies_;
     std::atomic<std::size_t> pending_replies_{0};
     std::atomic<bool> closing_{false};
     bool closed_ = false;

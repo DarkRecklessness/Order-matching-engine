@@ -198,6 +198,21 @@ TEST(Gateway, DeliversOrderEventsOverTcpToTheirOwners) {
     EXPECT_EQ(cancelled.back(), 1);
 }
 
+TEST(Protocol, OwnOrdersRequestHasNoOwnerFieldAndRequiresTraderRole) {
+    const auto request = protocol::EncodeCommand(ListOwnOrders{});
+    EXPECT_EQ(request.header, (protocol::HeaderBytes{1, 6, 0, 0}));
+    const auto header = protocol::DecodeHeader(request.header);
+    ASSERT_TRUE(header);
+    const auto payload = protocol::DecodeCommand(*header, {});
+    ASSERT_TRUE(payload);
+    EXPECT_TRUE(std::holds_alternative<ListOwnOrders>(*payload));
+    EXPECT_TRUE(IsAuthorized(Role::Trader, *payload));
+    EXPECT_FALSE(IsAuthorized(Role::Admin, *payload));
+    EXPECT_FALSE(protocol::DecodeHeader({1, 6, 0, 8}));
+    EXPECT_FALSE(protocol::DecodeHeader({1, 132, 0, 58}));
+    EXPECT_FALSE(protocol::DecodeHeader({1, 133, 0, 21}));
+}
+
 TEST(Protocol, CommandRoundTripUsesBigEndian) {
     const auto frame = protocol::EncodeCommand(order);
     EXPECT_EQ(frame.header, (protocol::HeaderBytes{1, 2, 0, 30}));

@@ -9,6 +9,8 @@ std::vector<Report> MockEngine::Apply(const SequencedCommand& entry) {
         report.status = PlaceOrder(actor.id, *order);
     } else if (const auto* cancel = std::get_if<CancelOrder>(&payload)) {
         report.status = CancelExistingOrder(actor.id, *cancel);
+    } else if (std::holds_alternative<ListOwnOrders>(payload)) {
+        report.status = Status::InvalidMessage;  // Mock has no price or remaining quantity.
     } else {
         trading_open_ = std::holds_alternative<OpenTrading>(payload);
         if (!trading_open_) {
