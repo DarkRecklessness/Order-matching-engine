@@ -52,7 +52,6 @@ enum class Status : std::uint8_t {
     Busy = 5,
     RateLimited = 6,
     LoginFailed = 7,
-    MockAccepted = 8,
     TradingClosed = 9,
     DuplicateOrder = 10,
     OrderNotFound = 11,

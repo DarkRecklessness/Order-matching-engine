@@ -22,7 +22,6 @@ find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 add_library(ome_core
     src/accounts.cpp
     src/matching_engine.cpp
-    src/mock_engine.cpp
     src/pipeline.cpp
     src/protocol.cpp
     src/security_log.cpp

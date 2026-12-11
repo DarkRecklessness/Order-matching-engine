@@ -2,7 +2,6 @@
 #include "ome/bytes.hpp"
 #include "ome/accounts.hpp"
 #include "ome/bounded_queue.hpp"
-#include "ome/mock_engine.hpp"
 #include "ome/matching_engine.hpp"
 #include "ome/pipeline.hpp"
 #include "ome/protocol.hpp"
@@ -43,10 +42,6 @@ public:
 
     std::filesystem::path path;
 };
-
-Status Apply(MockEngine& engine, Actor actor, CommandPayload command) {
-    return engine.Apply({1, 0, {actor, command}}).at(0).status;
-}
 
 class PartialFillEngine final : public Engine {
 public:
@@ -316,29 +311,25 @@ TEST(SecurityLog, RecordsActorAndReasonAndReportsOverflow) {
     EXPECT_NE(text.find("security dropped_events=1\n"), std::string::npos);
 }
 
-TEST(MockEngine, ScopesCancellationToOwner) {
-    MockEngine engine;
-    EXPECT_EQ(Apply(engine, alice, order), Status::TradingClosed);
-    EXPECT_EQ(Apply(engine, admin, OpenTrading{}), Status::MockAccepted);
-    EXPECT_EQ(Apply(engine, alice, order), Status::MockAccepted);
-    EXPECT_EQ(Apply(engine, bob, CancelOrder{42}), Status::OrderNotFound);
-    EXPECT_EQ(Apply(engine, bob, order), Status::MockAccepted);
-    EXPECT_EQ(Apply(engine, alice, CancelOrder{42}), Status::MockAccepted);
-    EXPECT_EQ(Apply(engine, alice, order), Status::DuplicateOrder);
-    EXPECT_EQ(Apply(engine, bob, CancelOrder{42}), Status::MockAccepted);
-}
+class ReplayRecorder final : public Engine {
+public:
+    std::vector<Report> Apply(const SequencedCommand& command) override {
+        commands.push_back(command);
+        return {};
+    }
 
-TEST(MockEngine, IocAndClosedSessionLeaveNoActiveOrders) {
-    MockEngine engine;
-    auto ioc = order;
-    ioc.mode = OrderMode::Ioc;
-    ioc.client_order_id = 43;
-    EXPECT_EQ(Apply(engine, admin, OpenTrading{}), Status::MockAccepted);
-    EXPECT_EQ(Apply(engine, alice, order), Status::MockAccepted);
-    EXPECT_EQ(Apply(engine, alice, ioc), Status::MockAccepted);
-    EXPECT_EQ(Apply(engine, alice, CancelOrder{43}), Status::OrderNotFound);
-    EXPECT_EQ(Apply(engine, admin, CloseTrading{}), Status::MockAccepted);
-    EXPECT_EQ(Apply(engine, alice, CancelOrder{42}), Status::OrderNotFound);
+    std::vector<SequencedCommand> commands;
+};
+
+void ExpectCommand(const SequencedCommand& actual, const SequencedCommand& expected) {
+    EXPECT_EQ(actual.sequence, expected.sequence);
+    EXPECT_EQ(actual.unix_time_ns, expected.unix_time_ns);
+    EXPECT_EQ(actual.command.actor.id, expected.command.actor.id);
+    EXPECT_EQ(actual.command.actor.role, expected.command.actor.role);
+    const auto payload = protocol::EncodeCommand(actual.command.payload);
+    const auto reference = protocol::EncodeCommand(expected.command.payload);
+    EXPECT_EQ(payload.header, reference.header);
+    EXPECT_EQ(payload.body, reference.body);
 }
 
 TEST(Wal, MatchingReplayRequiresSameRulesAndRejectsLegacyMockJournal) {
@@ -363,9 +354,9 @@ TEST(Wal, ReplaysDurableCommandsAndContinuesSequence) {
     TemporaryDirectory directory;
     const auto path = directory.path / "commands.wal";
     {
-        MockEngine engine;
+        ReplayRecorder recorder;
         Wal wal(path);
-        EXPECT_EQ(wal.Replay(engine), 0);
+        EXPECT_EQ(wal.Replay(recorder), 0);
         const std::array commands{
             SequencedCommand{1, 1000, {admin, OpenTrading{}}},
             SequencedCommand{2, 1001, {alice, order}},
@@ -373,17 +364,20 @@ TEST(Wal, ReplaysDurableCommandsAndContinuesSequence) {
         wal.Append(commands);
     }
     {
-        MockEngine engine;
+        ReplayRecorder recorder;
         Wal wal(path);
-        EXPECT_EQ(wal.Replay(engine), 2);
-        EXPECT_EQ(Apply(engine, alice, order), Status::DuplicateOrder);
+        EXPECT_EQ(wal.Replay(recorder), 2);
+        ASSERT_EQ(recorder.commands.size(), 2u);
+        ExpectCommand(recorder.commands[0], {1, 1000, {admin, OpenTrading{}}});
+        ExpectCommand(recorder.commands[1], {2, 1001, {alice, order}});
         const std::array cancellation{SequencedCommand{3, 1002, {alice, CancelOrder{42}}}};
         wal.Append(cancellation);
     }
-    MockEngine engine;
+    ReplayRecorder recorder;
     Wal wal(path);
-    EXPECT_EQ(wal.Replay(engine), 3);
-    EXPECT_EQ(Apply(engine, alice, CancelOrder{42}), Status::OrderNotFound);
+    EXPECT_EQ(wal.Replay(recorder), 3);
+    ASSERT_EQ(recorder.commands.size(), 3u);
+    ExpectCommand(recorder.commands[2], {3, 1002, {alice, CancelOrder{42}}});
 }
 
 TEST(Wal, TrimsOnlyAnIncompleteFinalRecord) {
@@ -391,9 +385,9 @@ TEST(Wal, TrimsOnlyAnIncompleteFinalRecord) {
     const auto path = directory.path / "commands.wal";
     std::uintmax_t first_record_end;
     {
-        MockEngine engine;
+        ReplayRecorder recorder;
         Wal wal(path);
-        wal.Replay(engine);
+        wal.Replay(recorder);
         const std::array open{SequencedCommand{1, 1000, {admin, OpenTrading{}}}};
         wal.Append(open);
         first_record_end = std::filesystem::file_size(path);
@@ -402,28 +396,30 @@ TEST(Wal, TrimsOnlyAnIncompleteFinalRecord) {
     }
     std::filesystem::resize_file(path, std::filesystem::file_size(path) - 1);
     {
-        MockEngine engine;
+        ReplayRecorder recorder;
         Wal wal(path);
-        EXPECT_EQ(wal.Replay(engine), 1);
+        EXPECT_EQ(wal.Replay(recorder), 1);
         EXPECT_EQ(std::filesystem::file_size(path), first_record_end);
-        EXPECT_EQ(Apply(engine, alice, CancelOrder{42}), Status::OrderNotFound);
+        ASSERT_EQ(recorder.commands.size(), 1u);
+        ExpectCommand(recorder.commands[0], {1, 1000, {admin, OpenTrading{}}});
         const std::array close{SequencedCommand{2, 1002, {admin, CloseTrading{}}}};
         wal.Append(close);
     }
-    MockEngine engine;
+    ReplayRecorder recorder;
     Wal wal(path);
-    EXPECT_EQ(wal.Replay(engine), 2);
-    EXPECT_EQ(Apply(engine, alice, order), Status::TradingClosed);
+    EXPECT_EQ(wal.Replay(recorder), 2);
+    ASSERT_EQ(recorder.commands.size(), 2u);
+    ExpectCommand(recorder.commands[1], {2, 1002, {admin, CloseTrading{}}});
 }
 
 TEST(Wal, RejectsCorruptionAndLocksOutASecondWriter) {
     TemporaryDirectory directory;
     const auto path = directory.path / "commands.wal";
     {
-        MockEngine engine;
+        ReplayRecorder recorder;
         Wal wal(path);
         EXPECT_THROW(Wal{path}, std::system_error);
-        wal.Replay(engine);
+        wal.Replay(recorder);
         const std::array commands{
             SequencedCommand{1, 1000, {admin, OpenTrading{}}},
             SequencedCommand{2, 1001, {alice, order}},
@@ -435,9 +431,9 @@ TEST(Wal, RejectsCorruptionAndLocksOutASecondWriter) {
         file.seekp(8);
         file.put('\x01');
     }
-    MockEngine engine;
+    ReplayRecorder recorder;
     Wal wal(path);
-    EXPECT_THROW(wal.Replay(engine), std::runtime_error);
+    EXPECT_THROW(wal.Replay(recorder), std::runtime_error);
 }
 
 }  // namespace
