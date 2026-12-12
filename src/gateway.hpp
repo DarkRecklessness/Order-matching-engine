@@ -28,7 +28,7 @@ private:
 
     void Accept();
     void DispatchResults();
-    bool Claim(std::uint64_t participant, const std::shared_ptr<Session>& session);
+    bool Claim(Actor actor, const std::shared_ptr<Session>& session);
     void Release(const Session* session, const std::optional<Actor>& actor);
     std::shared_ptr<Session> Find(std::uint64_t participant);
 
@@ -40,10 +40,11 @@ private:
     asio::strand<asio::io_context::executor_type> dispatcher_;
     std::atomic<bool> dispatch_scheduled_{false};
     static constexpr std::size_t max_pending_logins = 16;
-    static constexpr std::size_t max_authenticated_sessions = 64;
+    static constexpr std::size_t max_non_admin_sessions = 64;
     std::mutex sessions_mutex_;
     std::deque<std::shared_ptr<Session>> pending_logins_;
     std::unordered_map<std::uint64_t, std::weak_ptr<Session>> sessions_;
+    std::size_t non_admin_sessions_ = 0;
     // Accessed only by dispatcher_. Weak references bind subscriptions to sockets.
     std::unordered_map<std::uint64_t, std::weak_ptr<Session>> subscribers_;
 };

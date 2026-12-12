@@ -353,6 +353,54 @@ def CheckReportBursts(executable, wal, accounts, tokens):
         assert QueryBook(observer) == ([], 520)
 
 
+def CheckAdminAdmission(executable, wal, accounts):
+    token = os.urandom(32)
+    digest = hashlib.sha256(token).hexdigest()
+    accounts.write_text("".join(
+        f"{account} {role} {digest}\n"
+        for account, role in enumerate(["admin", "admin"] + ["trader", "observer"] * 33, 1)
+    ))
+    with Server(executable, wal, accounts, 2) as (_, port), contextlib.ExitStack() as stack:
+        ordinary = [Login(stack, port, account, token) for account in range(3, 67)]
+
+        def TryLogin(account, credential=token):
+            connection = socket.create_connection(("127.0.0.1", port), timeout=2)
+            connection.sendall(Frame(login_type, struct.pack("!Q", account) + credential))
+            return connection, ReadReport(connection, 128)[2]
+
+        for account, credential in ((67, token), (68, token), (1, bytes(32))):
+            connection, status = TryLogin(account, credential)
+            with connection:
+                assert status == login_failed
+
+        admin = Login(stack, port, 1, token)
+        Login(stack, port, 2, token)
+        connection, status = TryLogin(1)
+        with connection:
+            assert status == login_failed
+        admin.sendall(Frame(open_type))
+        Expect(admin, 1, accepted)
+        SubmitBatch(ordinary[0], [1])
+
+        # An admin departure does not create a slot for a trader or observer.
+        admin.close()
+        connection, status = TryLogin(67)
+        with connection:
+            assert status == login_failed
+        ordinary[-1].close()
+        for _ in range(100):
+            connection, status = TryLogin(67)
+            if status == logged_in:
+                stack.enter_context(connection)
+                break
+            connection.close()
+        else:
+            raise AssertionError("ordinary session slot was not released")
+        connection, status = TryLogin(68)
+        with connection:
+            assert status == login_failed
+
+
 def Main(executable):
     with tempfile.TemporaryDirectory() as root:
         wal, accounts = Path(root) / "commands.wal", Path(root) / "accounts"
@@ -487,6 +535,7 @@ def Main(executable):
         CheckReportBursts(executable, Path(root) / "bursts.wal", accounts, tokens)
         for workers in (1, 2, 4):
             CheckSubscription(executable, Path(root) / f"subscription-{workers}.wal", accounts, tokens, workers)
+        CheckAdminAdmission(executable, Path(root) / "admission.wal", Path(root) / "admission-accounts")
 
 
 if __name__ == "__main__":

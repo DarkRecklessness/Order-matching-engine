@@ -145,7 +145,7 @@ private:
         }
         const auto login = protocol::DecodeLogin(body);
         const auto actor = login ? gateway_.accounts_.Authenticate(*login) : std::nullopt;
-        if (!actor || !gateway_.Claim(actor->id, shared_from_this())) {
+        if (!actor || !gateway_.Claim(*actor, shared_from_this())) {
             close_after_write_ = true;
             Reply(Status::LoginFailed);
             return;
@@ -288,12 +288,17 @@ void Gateway::Accept() {
     }));
 }
 
-bool Gateway::Claim(std::uint64_t participant, const std::shared_ptr<Session>& session) {
+bool Gateway::Claim(Actor actor, const std::shared_ptr<Session>& session) {
     std::scoped_lock lock(sessions_mutex_);
     const auto pending = std::ranges::find(pending_logins_, session);
-    if (pending == pending_logins_.end() || sessions_.size() >= max_authenticated_sessions ||
-        !sessions_.try_emplace(participant, session).second) {
+    const bool uses_non_admin_slot = actor.role != Role::Admin;
+    if (pending == pending_logins_.end() ||
+        (uses_non_admin_slot && non_admin_sessions_ >= max_non_admin_sessions) ||
+        !sessions_.try_emplace(actor.id, session).second) {
         return false;
+    }
+    if (uses_non_admin_slot) {
+        ++non_admin_sessions_;
     }
     pending_logins_.erase(pending);
     return true;
@@ -302,7 +307,9 @@ bool Gateway::Claim(std::uint64_t participant, const std::shared_ptr<Session>& s
 void Gateway::Release(const Session* session, const std::optional<Actor>& actor) {
     std::scoped_lock lock(sessions_mutex_);
     if (actor) {
-        sessions_.erase(actor->id);
+        if (sessions_.erase(actor->id) && actor->role != Role::Admin) {
+            --non_admin_sessions_;
+        }
     } else {
         std::erase_if(pending_logins_, [session](const auto& pending) {
             return pending.get() == session;
