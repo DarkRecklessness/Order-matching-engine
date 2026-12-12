@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 
 project(order_matching_engine VERSION 0.1.0 LANGUAGES CXX)
 
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -20,7 +21,7 @@ find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
 add_library(ome_core
     src/accounts.cpp
-    src/mock_engine.cpp
+    src/matching_engine.cpp
     src/pipeline.cpp
     src/protocol.cpp
     src/security_log.cpp
@@ -29,10 +30,13 @@ add_library(ome_core
 target_include_directories(ome_core PUBLIC include)
 target_link_libraries(ome_core PUBLIC Threads::Threads PRIVATE OpenSSL::Crypto)
 
-add_executable(ome_server src/main.cpp src/gateway.cpp)
-target_include_directories(ome_server SYSTEM PRIVATE "${asio_SOURCE_DIR}/include")
-target_compile_definitions(ome_server PRIVATE ASIO_STANDALONE)
-target_link_libraries(ome_server PRIVATE ome_core)
+add_library(ome_gateway src/gateway.cpp)
+target_include_directories(ome_gateway SYSTEM PUBLIC "${asio_SOURCE_DIR}/include")
+target_compile_definitions(ome_gateway PUBLIC ASIO_STANDALONE)
+target_link_libraries(ome_gateway PUBLIC ome_core)
+
+add_executable(ome_server src/main.cpp)
+target_link_libraries(ome_server PRIVATE ome_gateway)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -46,10 +50,10 @@ if(BUILD_TESTING)
         )
         FetchContent_MakeAvailable(googletest)
     endif()
-    add_executable(ome_tests tests/core_tests.cpp)
-    target_link_libraries(ome_tests PRIVATE ome_core GTest::gtest_main)
+    add_executable(ome_tests tests/core_tests.cpp tests/matching_tests.cpp)
+    target_link_libraries(ome_tests PRIVATE ome_gateway GTest::gtest_main)
     include(GoogleTest)
-    gtest_discover_tests(ome_tests)
+    gtest_discover_tests(ome_tests PROPERTIES TIMEOUT 20)
 
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)

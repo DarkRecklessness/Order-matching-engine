@@ -35,8 +35,11 @@ void SecurityLog::Run(std::ostream& output) {
             event->time.time_since_epoch()).count();
         output << "security unix_time_ms=" << timestamp;
         if (event->actor) {
+            const char* role = "trader";
+            if (event->actor->role == Role::Admin) role = "admin";
+            if (event->actor->role == Role::Observer) role = "observer";
             output << " participant=" << event->actor->id
-                   << " role=" << (event->actor->role == Role::Admin ? "admin" : "trader");
+                   << " role=" << role;
         }
         if (event->command) {
             output << " command=" << static_cast<unsigned>(*event->command);

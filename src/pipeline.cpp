@@ -6,8 +6,8 @@
 
 namespace ome {
 
-Pipeline::Pipeline(Engine& engine, const std::filesystem::path& journal)
-    : engine_(engine), wal_(journal), last_sequence_(wal_.Replay(engine_)) {}
+Pipeline::Pipeline(Engine& engine, const std::filesystem::path& journal, std::string_view replay_key)
+    : engine_(engine), wal_(journal, replay_key), last_sequence_(wal_.Replay(engine_)) {}
 
 bool Pipeline::Submit(Command command) {
     return incoming_.TryPush(std::move(command));
@@ -58,7 +58,7 @@ void Pipeline::RunEngine(const std::function<void()>& notify_results) {
             if (stopped_) {
                 return;
             }
-            CommandResult result{command.sequence, engine_.Apply(command)};
+            CommandResult result{command.sequence, engine_.Apply(command), command.command.session_id};
             if (!outgoing_.Push(std::move(result))) {
                 return;
             }
