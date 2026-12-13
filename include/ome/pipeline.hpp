@@ -10,7 +10,7 @@ namespace ome {
 
 class Pipeline {
 public:
-    Pipeline(Engine& engine, const std::filesystem::path& journal);
+    Pipeline(Engine& engine, const std::filesystem::path& journal, std::string_view replay_key = {});
 
     bool Submit(Command command);
     bool HasResults() const;

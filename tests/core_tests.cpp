@@ -1,6 +1,9 @@
+#include "../src/gateway.hpp"
+#include "ome/bytes.hpp"
 #include "ome/accounts.hpp"
 #include "ome/bounded_queue.hpp"
-#include "ome/mock_engine.hpp"
+#include "ome/matching_engine.hpp"
+#include "ome/pipeline.hpp"
 #include "ome/protocol.hpp"
 #include "ome/security_log.hpp"
 #include "ome/wal.hpp"
@@ -12,6 +15,7 @@
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 
 namespace ome {
 namespace {
@@ -39,8 +43,182 @@ public:
     std::filesystem::path path;
 };
 
-Status Apply(MockEngine& engine, Actor actor, CommandPayload command) {
-    return engine.Apply({1, 0, {actor, command}}).at(0).status;
+class PartialFillEngine final : public Engine {
+public:
+    std::vector<Report> Apply(const SequencedCommand& command) override {
+        const auto& request = std::get<NewOrder>(command.command.payload);
+        if (request.mode == OrderMode::Limit) {
+            const ReportedOrder resting{10, request.instrument_id, request.side, request.price_ticks,
+                                        request.quantity, request.quantity};
+            return {{command.command.actor.id, Status::Accepted, request.client_order_id,
+                     OrderAccepted{resting}}};
+        }
+        // Five lots of the incoming eight-lot IOC trade; the rest expires.
+        const ReportedOrder maker{10, 1, Side::Sell, 98, 5, 0};
+        ReportedOrder taker{11, 1, Side::Buy, 100, 8, 3};
+        const auto actor = command.command.actor.id;
+        const auto id = ClientOrderId(command.command.payload);
+        std::vector<Report> reports{
+            {alice.id, Status::Accepted, 17, OrderExecution{maker, 98, 5, LiquidityRole::Maker}},
+            {actor, Status::Accepted, id, OrderExecution{taker, 98, 5, LiquidityRole::Taker}},
+        };
+        taker.remaining_quantity = 0;
+        reports.push_back({actor, Status::Accepted, id,
+                           OrderCancelled{taker, 3, CancelReason::IocRemainder}});
+        return reports;
+    }
+};
+
+TEST(Pipeline, PreservesOrderedPrivateReportsFromEngine) {
+    PartialFillEngine engine;
+    TemporaryDirectory temporary;
+    Pipeline pipeline(engine, temporary.path / "commands.wal");
+    auto ioc = order;
+    ioc.mode = OrderMode::Ioc;
+    ASSERT_TRUE(pipeline.Submit({bob, ioc}));
+    std::jthread sequencer([&] { pipeline.RunSequencer(); });
+    pipeline.RunEngine([&] { pipeline.Stop(); });
+
+    const auto result = pipeline.NextResult();
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->sequence, 1u);
+    ASSERT_EQ(result->reports.size(), 3u);
+    const auto& reports = result->reports;
+    EXPECT_EQ(reports[0].recipient, alice.id);
+    EXPECT_EQ(reports[0].client_order_id, 17u);
+    const auto& maker = std::get<OrderExecution>(reports[0].event);
+    EXPECT_EQ(maker.liquidity_role, LiquidityRole::Maker);
+    EXPECT_EQ(maker.order.remaining_quantity, 0u);
+    EXPECT_EQ(reports[1].recipient, bob.id);
+    EXPECT_EQ(reports[1].client_order_id, ioc.client_order_id);
+    const auto& taker = std::get<OrderExecution>(reports[1].event);
+    EXPECT_EQ(taker.liquidity_role, LiquidityRole::Taker);
+    EXPECT_EQ(taker.execution_price_ticks, 98u);
+    EXPECT_EQ(taker.execution_quantity, 5u);
+    EXPECT_EQ(taker.order.remaining_quantity, 3u);
+    EXPECT_EQ(reports[2].recipient, bob.id);
+    const auto& cancel = std::get<OrderCancelled>(reports[2].event);
+    EXPECT_EQ(cancel.reason, CancelReason::IocRemainder);
+    EXPECT_EQ(cancel.cancelled_quantity, 3u);
+    EXPECT_EQ(cancel.order.remaining_quantity, 0u);
+}
+
+TEST(Gateway, DeliversOrderEventsOverTcpToTheirOwners) {
+    TemporaryDirectory directory;
+    const auto path = directory.path / "accounts";
+    const std::string digest = "66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925";
+    std::ofstream(path) << alice.id << " trader " << digest << '\n' << bob.id << " trader " << digest << '\n';
+    const Accounts accounts(path);
+    MatchingEngine engine;
+    engine.Apply({0, 0, {admin, OpenTrading{}}});
+    Pipeline pipeline(engine, directory.path / "commands.wal");
+    SecurityLog log;
+    asio::io_context io;
+    Gateway gateway(io, 0, accounts, pipeline, log);
+    gateway.Start();
+    std::jthread network([&](std::stop_token token) {
+        std::stop_callback stop(token, [&] { io.stop(); });
+        io.run();
+    });
+    std::jthread sequencer([&] { pipeline.RunSequencer(); });
+    std::jthread executor([&](std::stop_token token) {
+        std::stop_callback stop(token, [&] { pipeline.Stop(); });
+        pipeline.RunEngine([&] { gateway.NotifyResults(); });
+    });
+
+    using asio::ip::tcp;
+    asio::io_context client_io;
+    const tcp::endpoint endpoint(asio::ip::address_v4::loopback(), gateway.Port());
+    const auto login = [&](Actor actor) {
+        tcp::socket socket(client_io);
+        socket.connect(endpoint);
+        std::array<std::uint8_t, 44> request{1, 1, 0, 40};
+        bytes::Write(std::span(request).subspan<4, 8>(), actor.id);
+        asio::write(socket, asio::buffer(request));
+        std::array<std::uint8_t, 25> reply;
+        asio::read(socket, asio::buffer(reply));
+        EXPECT_EQ(reply[1], 128);
+        EXPECT_EQ(reply[16], static_cast<std::uint8_t>(Status::LoggedIn));
+        return socket;
+    };
+    auto maker_socket = login(alice);
+    auto taker_socket = login(bob);
+    const auto submit = [](tcp::socket& socket, const NewOrder& request) {
+        const auto frame = protocol::EncodeCommand(request);
+        asio::write(socket, asio::buffer(frame.header));
+        asio::write(socket, asio::buffer(frame.body));
+    };
+    const auto read_event = [](tcp::socket& socket, std::uint8_t type, std::uint16_t size) {
+        protocol::HeaderBytes header;
+        asio::read(socket, asio::buffer(header));
+        EXPECT_EQ(header, (protocol::HeaderBytes{1, type, 0, static_cast<std::uint8_t>(size)}));
+        std::vector<std::uint8_t> body(bytes::Read<std::uint16_t>(std::span(header).last<2>()));
+        asio::read(socket, asio::buffer(body));
+        return body;
+    };
+    submit(maker_socket, {17, 1, Side::Sell, OrderMode::Limit, 98, 5});
+    const auto accepted = read_event(maker_socket, 129, 58);
+    ASSERT_EQ(accepted.size(), 58u);
+    const auto first = std::span(accepted);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(first.first<8>()), 1u);
+    EXPECT_EQ(first[12], 13);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(first.subspan<13, 8>()), 17u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(first.subspan<21, 8>()), 1u);
+    EXPECT_EQ(bytes::Read<std::uint32_t>(first.subspan<29, 4>()), 1u);
+    EXPECT_EQ(first[33], 2);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(first.subspan<34, 8>()), 98u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(first.subspan<42, 8>()), 5u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(first.last<8>()), 5u);
+
+    submit(taker_socket, {42, 1, Side::Buy, OrderMode::Ioc, 100, 8});
+    const auto maker = read_event(maker_socket, 130, 75);
+    const auto taker = read_event(taker_socket, 130, 75);
+    ASSERT_EQ(maker.size(), 75u);
+    ASSERT_EQ(taker.size(), 75u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(std::span(maker).subspan<13, 8>()), 17u);
+    EXPECT_EQ(maker.back(), 0);
+    const auto fill = std::span(taker);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(fill.first<8>()), 2u);
+    EXPECT_EQ(bytes::Read<std::uint32_t>(fill.subspan<8, 4>()), 1u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(fill.subspan<13, 8>()), 42u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(fill.subspan<50, 8>()), 3u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(fill.subspan<58, 8>()), 98u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(fill.subspan<66, 8>()), 5u);
+    EXPECT_EQ(taker.back(), 1);
+    const auto cancelled = read_event(taker_socket, 131, 67);
+    ASSERT_EQ(cancelled.size(), 67u);
+    EXPECT_EQ(bytes::Read<std::uint32_t>(std::span(cancelled).subspan<8, 4>()), 2u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(std::span(cancelled).subspan<50, 8>()), 0u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(std::span(cancelled).subspan<58, 8>()), 3u);
+    EXPECT_EQ(cancelled.back(), 1);
+}
+
+TEST(Protocol, SnapshotRequestIsEmptyAndObserverAccessIsReadOnly) {
+    const auto request = protocol::EncodeCommand(GetBookSnapshot{});
+    EXPECT_EQ(request.header, (protocol::HeaderBytes{1, 7, 0, 0}));
+    EXPECT_FALSE(protocol::DecodeHeader({1, 7, 0, 1}));
+    EXPECT_FALSE(protocol::DecodeHeader({1, 134, 0, 25}));
+    EXPECT_FALSE(protocol::DecodeHeader({1, 135, 0, 8}));
+    EXPECT_TRUE(IsAuthorized(Role::Observer, GetBookSnapshot{}));
+    EXPECT_FALSE(IsAuthorized(Role::Observer, order));
+    EXPECT_FALSE(IsAuthorized(Role::Observer, CancelOrder{42}));
+    EXPECT_FALSE(IsAuthorized(Role::Observer, ListOwnOrders{}));
+    EXPECT_FALSE(IsAuthorized(Role::Observer, OpenTrading{}));
+}
+
+TEST(Protocol, OwnOrdersRequestHasNoOwnerFieldAndRequiresTraderRole) {
+    const auto request = protocol::EncodeCommand(ListOwnOrders{});
+    EXPECT_EQ(request.header, (protocol::HeaderBytes{1, 6, 0, 0}));
+    const auto header = protocol::DecodeHeader(request.header);
+    ASSERT_TRUE(header);
+    const auto payload = protocol::DecodeCommand(*header, {});
+    ASSERT_TRUE(payload);
+    EXPECT_TRUE(std::holds_alternative<ListOwnOrders>(*payload));
+    EXPECT_TRUE(IsAuthorized(Role::Trader, *payload));
+    EXPECT_FALSE(IsAuthorized(Role::Admin, *payload));
+    EXPECT_FALSE(protocol::DecodeHeader({1, 6, 0, 8}));
+    EXPECT_FALSE(protocol::DecodeHeader({1, 132, 0, 58}));
+    EXPECT_FALSE(protocol::DecodeHeader({1, 133, 0, 21}));
 }
 
 TEST(Protocol, CommandRoundTripUsesBigEndian) {
@@ -65,6 +243,9 @@ TEST(Protocol, RejectsInvalidHeadersAndBodies) {
     EXPECT_FALSE(protocol::DecodeHeader({1, 99, 0, 0}));
     EXPECT_FALSE(protocol::DecodeHeader({1, 2, 1, 0}));
     EXPECT_FALSE(protocol::DecodeHeader({1, 128, 0, 21}));
+    EXPECT_FALSE(protocol::DecodeHeader({1, 129, 0, 58}));
+    EXPECT_FALSE(protocol::DecodeHeader({1, 130, 0, 75}));
+    EXPECT_FALSE(protocol::DecodeHeader({1, 131, 0, 67}));
     auto invalid = order;
     invalid.side = static_cast<Side>(99);
     EXPECT_FALSE(protocol::DecodeCommand({protocol::Type::NewOrder, 30},
@@ -143,38 +324,52 @@ TEST(SecurityLog, RecordsActorAndReasonAndReportsOverflow) {
     EXPECT_NE(text.find("security dropped_events=1\n"), std::string::npos);
 }
 
-TEST(MockEngine, ScopesCancellationToOwner) {
-    MockEngine engine;
-    EXPECT_EQ(Apply(engine, alice, order), Status::TradingClosed);
-    EXPECT_EQ(Apply(engine, admin, OpenTrading{}), Status::MockAccepted);
-    EXPECT_EQ(Apply(engine, alice, order), Status::MockAccepted);
-    EXPECT_EQ(Apply(engine, bob, CancelOrder{42}), Status::OrderNotFound);
-    EXPECT_EQ(Apply(engine, bob, order), Status::MockAccepted);
-    EXPECT_EQ(Apply(engine, alice, CancelOrder{42}), Status::MockAccepted);
-    EXPECT_EQ(Apply(engine, alice, order), Status::DuplicateOrder);
-    EXPECT_EQ(Apply(engine, bob, CancelOrder{42}), Status::MockAccepted);
+class ReplayRecorder final : public Engine {
+public:
+    std::vector<Report> Apply(const SequencedCommand& command) override {
+        commands.push_back(command);
+        return {};
+    }
+
+    std::vector<SequencedCommand> commands;
+};
+
+void ExpectCommand(const SequencedCommand& actual, const SequencedCommand& expected) {
+    EXPECT_EQ(actual.sequence, expected.sequence);
+    EXPECT_EQ(actual.unix_time_ns, expected.unix_time_ns);
+    EXPECT_EQ(actual.command.actor.id, expected.command.actor.id);
+    EXPECT_EQ(actual.command.actor.role, expected.command.actor.role);
+    const auto payload = protocol::EncodeCommand(actual.command.payload);
+    const auto reference = protocol::EncodeCommand(expected.command.payload);
+    EXPECT_EQ(payload.header, reference.header);
+    EXPECT_EQ(payload.body, reference.body);
 }
 
-TEST(MockEngine, IocAndClosedSessionLeaveNoActiveOrders) {
-    MockEngine engine;
-    auto ioc = order;
-    ioc.mode = OrderMode::Ioc;
-    ioc.client_order_id = 43;
-    EXPECT_EQ(Apply(engine, admin, OpenTrading{}), Status::MockAccepted);
-    EXPECT_EQ(Apply(engine, alice, order), Status::MockAccepted);
-    EXPECT_EQ(Apply(engine, alice, ioc), Status::MockAccepted);
-    EXPECT_EQ(Apply(engine, alice, CancelOrder{43}), Status::OrderNotFound);
-    EXPECT_EQ(Apply(engine, admin, CloseTrading{}), Status::MockAccepted);
-    EXPECT_EQ(Apply(engine, alice, CancelOrder{42}), Status::OrderNotFound);
+TEST(Wal, MatchingReplayRequiresSameRulesAndRejectsLegacyMockJournal) {
+    TemporaryDirectory directory;
+    const auto path = directory.path / "commands.wal";
+    const auto config = directory.path / "rules";
+    std::ofstream(config) << "90 110 100 10\n";
+    auto rules = TradingRules::Load(config);
+    EXPECT_EQ(rules.max_quantity, 100u);
+    { Wal journal(path, rules.ReplayKey()); }
+    { Wal reopened(path, TradingRules::Load(config).ReplayKey()); }
+    ++rules.max_quantity;
+    EXPECT_THROW(Wal(path, rules.ReplayKey()), std::runtime_error);
+    const auto legacy = directory.path / "mock.wal";
+    { Wal journal(legacy); }
+    EXPECT_THROW(Wal(legacy, rules.ReplayKey()), std::runtime_error);
+    std::ofstream(config) << "90 110 100 10\n2 5 1\n";
+    EXPECT_THROW(TradingRules::Load(config), std::runtime_error);
 }
 
 TEST(Wal, ReplaysDurableCommandsAndContinuesSequence) {
     TemporaryDirectory directory;
     const auto path = directory.path / "commands.wal";
     {
-        MockEngine engine;
+        ReplayRecorder recorder;
         Wal wal(path);
-        EXPECT_EQ(wal.Replay(engine), 0);
+        EXPECT_EQ(wal.Replay(recorder), 0);
         const std::array commands{
             SequencedCommand{1, 1000, {admin, OpenTrading{}}},
             SequencedCommand{2, 1001, {alice, order}},
@@ -182,17 +377,20 @@ TEST(Wal, ReplaysDurableCommandsAndContinuesSequence) {
         wal.Append(commands);
     }
     {
-        MockEngine engine;
+        ReplayRecorder recorder;
         Wal wal(path);
-        EXPECT_EQ(wal.Replay(engine), 2);
-        EXPECT_EQ(Apply(engine, alice, order), Status::DuplicateOrder);
+        EXPECT_EQ(wal.Replay(recorder), 2);
+        ASSERT_EQ(recorder.commands.size(), 2u);
+        ExpectCommand(recorder.commands[0], {1, 1000, {admin, OpenTrading{}}});
+        ExpectCommand(recorder.commands[1], {2, 1001, {alice, order}});
         const std::array cancellation{SequencedCommand{3, 1002, {alice, CancelOrder{42}}}};
         wal.Append(cancellation);
     }
-    MockEngine engine;
+    ReplayRecorder recorder;
     Wal wal(path);
-    EXPECT_EQ(wal.Replay(engine), 3);
-    EXPECT_EQ(Apply(engine, alice, CancelOrder{42}), Status::OrderNotFound);
+    EXPECT_EQ(wal.Replay(recorder), 3);
+    ASSERT_EQ(recorder.commands.size(), 3u);
+    ExpectCommand(recorder.commands[2], {3, 1002, {alice, CancelOrder{42}}});
 }
 
 TEST(Wal, TrimsOnlyAnIncompleteFinalRecord) {
@@ -200,9 +398,9 @@ TEST(Wal, TrimsOnlyAnIncompleteFinalRecord) {
     const auto path = directory.path / "commands.wal";
     std::uintmax_t first_record_end;
     {
-        MockEngine engine;
+        ReplayRecorder recorder;
         Wal wal(path);
-        wal.Replay(engine);
+        wal.Replay(recorder);
         const std::array open{SequencedCommand{1, 1000, {admin, OpenTrading{}}}};
         wal.Append(open);
         first_record_end = std::filesystem::file_size(path);
@@ -211,28 +409,30 @@ TEST(Wal, TrimsOnlyAnIncompleteFinalRecord) {
     }
     std::filesystem::resize_file(path, std::filesystem::file_size(path) - 1);
     {
-        MockEngine engine;
+        ReplayRecorder recorder;
         Wal wal(path);
-        EXPECT_EQ(wal.Replay(engine), 1);
+        EXPECT_EQ(wal.Replay(recorder), 1);
         EXPECT_EQ(std::filesystem::file_size(path), first_record_end);
-        EXPECT_EQ(Apply(engine, alice, CancelOrder{42}), Status::OrderNotFound);
+        ASSERT_EQ(recorder.commands.size(), 1u);
+        ExpectCommand(recorder.commands[0], {1, 1000, {admin, OpenTrading{}}});
         const std::array close{SequencedCommand{2, 1002, {admin, CloseTrading{}}}};
         wal.Append(close);
     }
-    MockEngine engine;
+    ReplayRecorder recorder;
     Wal wal(path);
-    EXPECT_EQ(wal.Replay(engine), 2);
-    EXPECT_EQ(Apply(engine, alice, order), Status::TradingClosed);
+    EXPECT_EQ(wal.Replay(recorder), 2);
+    ASSERT_EQ(recorder.commands.size(), 2u);
+    ExpectCommand(recorder.commands[1], {2, 1002, {admin, CloseTrading{}}});
 }
 
 TEST(Wal, RejectsCorruptionAndLocksOutASecondWriter) {
     TemporaryDirectory directory;
     const auto path = directory.path / "commands.wal";
     {
-        MockEngine engine;
+        ReplayRecorder recorder;
         Wal wal(path);
         EXPECT_THROW(Wal{path}, std::system_error);
-        wal.Replay(engine);
+        wal.Replay(recorder);
         const std::array commands{
             SequencedCommand{1, 1000, {admin, OpenTrading{}}},
             SequencedCommand{2, 1001, {alice, order}},
@@ -244,9 +444,9 @@ TEST(Wal, RejectsCorruptionAndLocksOutASecondWriter) {
         file.seekp(8);
         file.put('\x01');
     }
-    MockEngine engine;
+    ReplayRecorder recorder;
     Wal wal(path);
-    EXPECT_THROW(wal.Replay(engine), std::runtime_error);
+    EXPECT_THROW(wal.Replay(recorder), std::runtime_error);
 }
 
 }  // namespace

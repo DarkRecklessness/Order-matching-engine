@@ -11,6 +11,7 @@ namespace ome {
 class Accounts {
 public:
     explicit Accounts(const std::filesystem::path& path);
+    bool IsTrader(std::uint64_t participant) const;
     std::optional<Actor> Authenticate(const protocol::Login& login) const;
 
 private:

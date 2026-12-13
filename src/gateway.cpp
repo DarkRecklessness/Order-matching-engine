@@ -34,13 +34,16 @@ public:
         });
     }
 
-    void Deliver(protocol::ReplyFrame frame) {
+    void Deliver(protocol::OutboundMessage frame) {
         if (ReserveReply()) {
-            asio::post(strand_, [self = shared_from_this(), frame] {
-                self->EnqueueReserved(frame);
+            asio::post(strand_, [self = shared_from_this(), frame = std::move(frame)]() mutable {
+                self->EnqueueReserved(std::move(frame));
             });
         }
     }
+
+    std::uint64_t Id() const { return session_id_; }
+    bool Closing() const { return closing_; }
 
     void EvictPendingLogin() {
         asio::post(strand_, [self = shared_from_this()] {
@@ -123,7 +126,14 @@ private:
             Reply(Status::Forbidden, ClientOrderId(*payload));
             return;
         }
-        if (!gateway_.pipeline_.Submit(Command{*actor_, *payload})) {
+        const auto* kill = std::get_if<KillSwitch>(&*payload);
+        const auto* unblock = std::get_if<Unblock>(&*payload);
+        if ((kill && !gateway_.accounts_.IsTrader(kill->participant_id)) ||
+            (unblock && !gateway_.accounts_.IsTrader(unblock->participant_id))) {
+            Reply(Status::InvalidMessage);
+            return;
+        }
+        if (!gateway_.pipeline_.Submit(Command{*actor_, *payload, session_id_})) {
             Reply(Status::Busy, ClientOrderId(*payload));
         }
     }
@@ -135,7 +145,7 @@ private:
         }
         const auto login = protocol::DecodeLogin(body);
         const auto actor = login ? gateway_.accounts_.Authenticate(*login) : std::nullopt;
-        if (!actor || !gateway_.Claim(actor->id, shared_from_this())) {
+        if (!actor || !gateway_.Claim(*actor, shared_from_this())) {
             close_after_write_ = true;
             Reply(Status::LoginFailed);
             return;
@@ -169,19 +179,23 @@ private:
         return false;
     }
 
-    void EnqueueReserved(protocol::ReplyFrame frame) {
+    void EnqueueReserved(protocol::OutboundMessage frame) {
         if (closing_) {
             pending_replies_.fetch_sub(1);
             return;
         }
-        replies_.push_back(frame);
+        replies_.push_back(std::move(frame));
         if (replies_.size() == 1) {
             WriteReply();
         }
     }
 
     void WriteReply() {
-        asio::async_write(socket_, asio::buffer(replies_.front()), asio::bind_executor(strand_,
+        const auto& message = replies_.front();
+        const auto* frame = std::get_if<protocol::ReplyFrame>(&message);
+        const auto buffer = frame ? asio::buffer(frame->bytes.data(), frame->size)
+                                  : asio::buffer(std::get<std::vector<std::uint8_t>>(message));
+        asio::async_write(socket_, buffer, asio::bind_executor(strand_,
             [self = shared_from_this()](asio::error_code error, std::size_t) {
                 self->replies_.pop_front();
                 self->pending_replies_.fetch_sub(1);
@@ -209,6 +223,8 @@ private:
 
     static constexpr std::size_t messages_per_window = 1024;
     static constexpr std::size_t max_pending_replies = 64;
+    inline static std::atomic<std::uint64_t> next_session_id_{0};
+    const std::uint64_t session_id_ = ++next_session_id_;
 
     Gateway& gateway_;
     tcp::socket socket_;
@@ -217,7 +233,7 @@ private:
     std::optional<Actor> actor_;
     protocol::HeaderBytes header_{};
     std::array<std::uint8_t, protocol::login_size> body_{};
-    std::deque<protocol::ReplyFrame> replies_;
+    std::deque<protocol::OutboundMessage> replies_;
     std::atomic<std::size_t> pending_replies_{0};
     std::atomic<bool> closing_{false};
     bool closed_ = false;
@@ -272,12 +288,17 @@ void Gateway::Accept() {
     }));
 }
 
-bool Gateway::Claim(std::uint64_t participant, const std::shared_ptr<Session>& session) {
+bool Gateway::Claim(Actor actor, const std::shared_ptr<Session>& session) {
     std::scoped_lock lock(sessions_mutex_);
     const auto pending = std::ranges::find(pending_logins_, session);
-    if (pending == pending_logins_.end() || sessions_.size() >= max_authenticated_sessions ||
-        !sessions_.try_emplace(participant, session).second) {
+    const bool uses_non_admin_slot = actor.role != Role::Admin;
+    if (pending == pending_logins_.end() ||
+        (uses_non_admin_slot && non_admin_sessions_ >= max_non_admin_sessions) ||
+        !sessions_.try_emplace(actor.id, session).second) {
         return false;
+    }
+    if (uses_non_admin_slot) {
+        ++non_admin_sessions_;
     }
     pending_logins_.erase(pending);
     return true;
@@ -286,7 +307,9 @@ bool Gateway::Claim(std::uint64_t participant, const std::shared_ptr<Session>& s
 void Gateway::Release(const Session* session, const std::optional<Actor>& actor) {
     std::scoped_lock lock(sessions_mutex_);
     if (actor) {
-        sessions_.erase(actor->id);
+        if (sessions_.erase(actor->id) && actor->role != Role::Admin) {
+            --non_admin_sessions_;
+        }
     } else {
         std::erase_if(pending_logins_, [session](const auto& pending) {
             return pending.get() == session;
@@ -312,13 +335,57 @@ void Gateway::DispatchResults() {
         if (!result) {
             break;
         }
-        std::uint32_t index = 0;
-        for (const auto& report : result->reports) {
-            if (const auto session = Find(report.recipient)) {
-                session->Deliver(protocol::EncodeReply(
-                    result->sequence, index, report.status, report.client_order_id));
+        const auto reports = std::span(result->reports);
+        // A command consumes one write slot per recipient, including interleaved
+        // maker/taker executions and cancellations belonging to different owners.
+        std::unordered_map<std::uint64_t, std::vector<std::uint8_t>> batches;
+        std::unordered_map<std::uint64_t, std::shared_ptr<Session>> targets;
+        std::vector<std::uint8_t> public_batch;
+        for (std::size_t index = 0; index < reports.size(); ++index) {
+            const auto& report = reports[index];
+            if (report.public_event) {
+                const auto bytes = protocol::EncodeBookEvent(*report.public_event);
+                public_batch.insert(public_batch.end(), bytes.begin(), bytes.end());
             }
-            ++index;
+            const auto* snapshot = std::get_if<BookSnapshot>(&report.event);
+            const auto session = Find(report.recipient);
+            if (!session) continue;
+            if ((snapshot && snapshot->subscribe) ||
+                std::holds_alternative<SubscriptionStopped>(report.event)) {
+                // A delayed response must not subscribe a new login of the same actor.
+                if (session->Id() != result->session_id || session->Closing()) continue;
+                if (snapshot) subscribers_[report.recipient] = session;
+                else subscribers_.erase(report.recipient);
+            }
+            targets[report.recipient] = session;
+            const auto message = protocol::EncodeReport(result->sequence, index, report);
+            auto& batch = batches[report.recipient];
+            if (const auto* frame = std::get_if<protocol::ReplyFrame>(&message)) {
+                batch.insert(batch.end(), frame->bytes.begin(), frame->bytes.begin() + frame->size);
+            } else {
+                const auto& bytes = std::get<std::vector<std::uint8_t>>(message);
+                batch.insert(batch.end(), bytes.begin(), bytes.end());
+            }
+        }
+        for (auto it = subscribers_.begin(); it != subscribers_.end();) {
+            const auto session = it->second.lock();
+            if (!session || session->Closing()) {
+                it = subscribers_.erase(it);
+                continue;
+            }
+            if (!public_batch.empty()) {
+                if (targets.contains(it->first) && targets.at(it->first) != session) {
+                    it = subscribers_.erase(it);
+                    continue;
+                }
+                targets[it->first] = session;
+                auto& batch = batches[it->first];
+                batch.insert(batch.end(), public_batch.begin(), public_batch.end());
+            }
+            ++it;
+        }
+        for (auto& [recipient, batch] : batches) {
+            targets.at(recipient)->Deliver(std::move(batch));
         }
     }
     dispatch_scheduled_ = false;
