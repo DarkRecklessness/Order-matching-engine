@@ -60,6 +60,10 @@ if(BUILD_TESTING)
         add_test(NAME ome_tcp_smoke
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tcp_smoke.py"
                     $<TARGET_FILE:ome_server>)
+        add_test(NAME ome_ek3_demo
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/ek3_demo.py"
+                    $<TARGET_FILE:ome_server>)
+        set_tests_properties(ome_ek3_demo PROPERTIES TIMEOUT 20)
         add_test(NAME ome_sr05_tcp
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/sr05_tcp.py"
                     $<TARGET_FILE:ome_server>)
