@@ -1,20 +1,26 @@
 # Контейнерный стенд Stakan
 
-Нужны Docker с Linux-контейнерами и Python 3 на машине, с которой запускаются команды. Корневой Dockerfile закрепляет базовый образ Ubuntu по digest. Стадия `build` содержит компилятор, CTest и тестовый код. Конечный образ запускает сервер с UID 10001, читает файл аккаунтов из отдельного монтирования и сохраняет WAL в `/var/lib/stakan`.
+Нужен Docker с Linux-контейнерами. [Dockerfile](../Dockerfile) собирает тестовый образ с компилятором и CTest и отдельный runtime-образ. Сервер работает от UID 10001, читает аккаунты из отдельного монтирования и сохраняет WAL в `/var/lib/stakan`.
 
 ## Сборка и проверки
 
-В корне репозитория выполните:
+Выполните из корня репозитория:
 
 ```bash
+set -o pipefail
 revision=$(git rev-parse HEAD)
-docker build --target build --tag stakan-test .
+docker build --target build --label "org.opencontainers.image.revision=$revision" --tag stakan-test .
 docker build --label "org.opencontainers.image.revision=$revision" --tag stakan-runtime .
 
 bash tests/container_ctest.sh stakan-test evidence/ctest.xml
+bash tests/container_ctest.sh stakan-test evidence/tcp-security.xml '^tcp-security$'
+docker image inspect stakan-test --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}'
 bash tests/container_smoke.sh stakan-runtime stakan-test | tee evidence/runtime-smoke.txt
 ```
 
-Сценарий сам генерирует учебные аккаунты, запускает сервер и проводит сделку под двумя трейдерами. Затем он принудительно завершает сервер, запускает новый контейнер на том же временном томе и проверяет восстановленный стакан и отказ на повторный ID заявки. Сервер слушает `127.0.0.1:9000` внутри отдельного сетевого пространства. Клиент проверки использует то же пространство; публикация порта на хосте не нужна. Данные тестовых аккаунтов и WAL находятся во временных Docker-томах. Контейнеры и тома удаляются после прогона. JUnit копируется из тестового контейнера командой `docker cp`.
+- **CTest.** Первый запуск проверяет весь набор, второй — пять сценариев TCP. JUnit копируется из контейнера в `evidence/`. Ожидается, что все тесты пройдут. [Сценарий CTest](../tests/container_ctest.sh)
+- **Runtime.** Сценарий создаёт тестовые аккаунты, проводит сделку, останавливает сервер и поднимает его на том же временном томе. Ожидаются восстановленный стакан и отказ на повторный ID заявки. В отчёте остаются ID образа и SHA коммита. [Сценарий runtime](../tests/container_smoke.sh)
 
-Ожидаемый результат — успешный CTest, отметки о сделке и восстановлении в `runtime-smoke.txt`, идентификатор образа и метка коммита. Используйте ID из фактической проверки образа кандидата. [GitHub Actions](../.github/workflows/ctest.yml) запускает эти шаги и сохраняет оба файла в артефакте с SHA проверенного снимка.
+Сервер слушает `127.0.0.1:9000` в сетевом пространстве контейнера. Клиент проверки использует то же пространство, порты на хосте не публикуются. После прогона сценарий удаляет временные контейнеры и тома.
+
+[GitHub Actions](../.github/workflows/ctest.yml) сохраняет файлы как `ek3-evidence-<sha>`. [Проверенный прогон кандидата](https://github.com/DarkRecklessness/Order-matching-engine/actions/runs/49364250791) · [Проверки безопасности и отчёты](EK3-EVIDENCE.md)
