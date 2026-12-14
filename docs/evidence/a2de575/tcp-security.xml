@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="Linux-c++"
+	tests="5"
+	failures="0"
+	disabled="0"
+	skipped="0"
+	hostname="buildkitsandbox"
+	time="9"
+	timestamp="2026-12-14T06:29:11"
+	>
+	<testcase name="ome_tcp_smoke" classname="ome_tcp_smoke" time="1.27891" status="run">
+		<properties>
+			<property name="cmake_labels" value="tcp-security"/>
+		</properties>
+		<system-out></system-out>
+	</testcase>
+	<testcase name="ome_sr05_tcp" classname="ome_sr05_tcp" time="1.74774" status="run">
+		<properties>
+			<property name="cmake_labels" value="tcp-security"/>
+		</properties>
+		<system-out></system-out>
+	</testcase>
+	<testcase name="ome_sr09_login_deadline" classname="ome_sr09_login_deadline" time="5.1016" status="run">
+		<properties>
+			<property name="cmake_labels" value="tcp-security"/>
+		</properties>
+		<system-out></system-out>
+	</testcase>
+	<testcase name="ome_sr09_rate_limit" classname="ome_sr09_rate_limit" time="0.224573" status="run">
+		<properties>
+			<property name="cmake_labels" value="tcp-security"/>
+		</properties>
+		<system-out></system-out>
+	</testcase>
+	<testcase name="ome_sr09_slow_subscriber" classname="ome_sr09_slow_subscriber" time="0.776317" status="run">
+		<properties>
+			<property name="cmake_labels" value="tcp-security"/>
+		</properties>
+		<system-out></system-out>
+	</testcase>
+</testsuite>

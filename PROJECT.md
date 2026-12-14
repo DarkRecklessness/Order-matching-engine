@@ -2,7 +2,9 @@
 
 **Документы проекта:** паспорт — [PROJECT.md](PROJECT.md) · требования безопасности `SR-*` — [SECURITY_REQUIREMENTS.md](SECURITY_REQUIREMENTS.md) · модель угроз `T-*` — [THREAT_MODEL.md](THREAT_MODEL.md) · проектные решения `D-*` — [DESIGN_DECISIONS.md](DESIGN_DECISIONS.md) · вклад участников — [CONTRIBUTIONS.md](CONTRIBUTIONS.md) · использование ИИ — [AI_USAGE.md](AI_USAGE.md)
 
-Связи между документами: `T-* → SR-* → D-* → будущая проверка`.
+**Кандидат ЕК3** — [индекс свидетельств и воспроизведение](docs/EK3-EVIDENCE.md) · [реестр находок](docs/EK3-FINDINGS.md) · [решение о выпуске](docs/EK3-RELEASE.md).
+
+Связи между документами: `T-* → SR-* → D-* → проверка и наблюдаемый результат`.
 
 ## Общие сведения
 

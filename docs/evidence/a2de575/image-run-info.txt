@@ -1,0 +1,15 @@
+revision=a2de5751486d22185fb50b405a65d8d8272dc758
+image_id=sha256:fd48e18cb7b4f6d968a3b3ebcf5a7c2128e985ec82380925ebfe95ed4a5a2838
+2026-12-14T06:29:25Z
+Version: 0.76.2
+Vulnerability DB:
+  Version: 2
+  UpdatedAt: 2026-12-14 01:16:37.704744553 +0000 UTC
+  NextUpdate: 2026-12-15 01:16:37.704744312 +0000 UTC
+  DownloadedAt: 2026-12-14 06:24:48.98840073 +0000 UTC
+Version: 0.76.2
+Vulnerability DB:
+  Version: 2
+  UpdatedAt: 2026-12-14 01:16:37.704744553 +0000 UTC
+  NextUpdate: 2026-12-15 01:16:37.704744312 +0000 UTC
+  DownloadedAt: 2026-12-14 06:24:48.98840073 +0000 UTC
