@@ -1,0 +1,87 @@
+name: CMake and EK3 evidence
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'ek3/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Build test and runtime images
+        id: images
+        run: |
+          mkdir -p evidence
+          revision="org.opencontainers.image.revision=$GITHUB_SHA"
+          docker build --target build --label "$revision" --tag stakan-ci-build .
+          docker build --label "$revision" --tag stakan-ci-runtime .
+
+      - name: Run CTest in an isolated container
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
+        run: bash tests/container_ctest.sh stakan-ci-build evidence/ctest.xml
+
+      - name: Check binary TCP roles and responses in isolation
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
+        run: |
+          docker image inspect stakan-ci-build --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' > evidence/tcp-run-info.txt
+          bash tests/container_ctest.sh stakan-ci-build evidence/tcp-security.xml '^tcp-security$'
+
+      - name: Test the runtime image and record its ID
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          bash tests/container_smoke.sh stakan-ci-runtime stakan-ci-build | tee evidence/runtime-smoke.txt
+
+      - name: Install scanners and prepare the C++ compile database
+        id: tools
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cppcheck libssl-dev
+          tools_dir="$RUNNER_TEMP/stakan-verified-tools"
+          mkdir -p "$tools_dir" evidence
+          (
+            cd "$tools_dir"
+            curl --fail --silent --show-error --location --retry 3 --remote-name \
+              https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+            curl --fail --silent --show-error --location --retry 3 --remote-name \
+              https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz
+            sha256sum --check <<'CHECKSUMS'
+          551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks_8.30.1_linux_x64.tar.gz
+          bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf  trivy_0.76.2_Linux-64bit.tar.gz
+          CHECKSUMS
+            tar -xf gitleaks_8.30.1_linux_x64.tar.gz gitleaks
+            tar -xf trivy_0.76.2_Linux-64bit.tar.gz trivy
+          )
+          echo "$tools_dir" >> "$GITHUB_PATH"
+          cmake -S . -B "$RUNNER_TEMP/stakan-sast" -DBUILD_TESTING=OFF
+
+      - name: Run C++ static analysis and scan for secrets
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: bash scripts/ek3-source.sh "$RUNNER_TEMP/stakan-sast" evidence
+
+      - name: Record resolved C++ dependencies and query OSV
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
+        run: python3 scripts/ek3-dependencies.py stakan-ci-build stakan-ci-runtime evidence/sca.json
+
+      - name: Generate the runtime SBOM and scan the exact runtime image
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && steps.images.outcome == 'success' }}
+        run: bash scripts/ek3-image.sh stakan-ci-runtime evidence
+
+      - name: Save verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ek3-evidence-${{ github.sha }}
+          path: evidence/
