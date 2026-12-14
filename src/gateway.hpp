@@ -36,6 +36,7 @@ private:
     const Accounts& accounts_;
     Pipeline& pipeline_;
     SecurityLog& security_log_;
+    const std::size_t max_pending_reply_bytes_;
     asio::ip::tcp::acceptor acceptor_;
     asio::strand<asio::io_context::executor_type> dispatcher_;
     std::atomic<bool> dispatch_scheduled_{false};

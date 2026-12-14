@@ -1,4 +1,5 @@
 #include "../src/gateway.hpp"
+#include "../src/reply_budget.hpp"
 #include "../src/message_rate.hpp"
 #include "ome/bytes.hpp"
 #include "ome/accounts.hpp"
@@ -148,6 +149,19 @@ TEST(MessageRate, ClosesUnderTenTimesTheConfiguredArrivalRate) {
     EXPECT_EQ(peer.Receive(start + 100ms), Decision::Accept);
 }
 
+TEST(ReplyBudget, LimitsBytesAndEntriesIndependentlyAndReusesReleasedSpace) {
+    ReplyBudget budget(4 * 1024 * 1024);
+    constexpr std::size_t snapshot_bytes = 1024 * 1024;
+    for (int i = 0; i < 4; ++i) ASSERT_TRUE(budget.TryReserve(snapshot_bytes));
+    EXPECT_FALSE(budget.TryReserve(1));
+    for (int i = 0; i < 4; ++i) budget.Release(snapshot_bytes);
+    EXPECT_FALSE(budget.TryReserve(4 * snapshot_bytes + 1));
+    for (int i = 0; i < 64; ++i) ASSERT_TRUE(budget.TryReserve(25));
+    EXPECT_FALSE(budget.TryReserve(25));
+    budget.Release(25);
+    EXPECT_TRUE(budget.TryReserve(snapshot_bytes));
+}
+
 TEST(Gateway, DeliversOrderEventsOverTcpToTheirOwners) {
     TemporaryDirectory directory;
     const auto path = directory.path / "accounts";
@@ -165,11 +179,11 @@ TEST(Gateway, DeliversOrderEventsOverTcpToTheirOwners) {
         std::stop_callback stop(token, [&] { io.stop(); });
         io.run();
     });
-    std::jthread sequencer([&] { pipeline.RunSequencer(); });
-    std::jthread executor([&](std::stop_token token) {
+    std::jthread sequencer([&](std::stop_token token) {
         std::stop_callback stop(token, [&] { pipeline.Stop(); });
-        pipeline.RunEngine([&] { gateway.NotifyResults(); });
+        pipeline.RunSequencer();
     });
+    std::jthread executor;
 
     using asio::ip::tcp;
     asio::io_context client_io;
@@ -201,11 +215,24 @@ TEST(Gateway, DeliversOrderEventsOverTcpToTheirOwners) {
         asio::read(socket, asio::buffer(body));
         return body;
     };
+    // Keep the first snapshot pending until the engine is started explicitly.
+    const protocol::HeaderBytes snapshot{1, 7, 0, 0}, subscribe{1, 11, 0, 0};
+    asio::write(maker_socket, asio::buffer(snapshot));
+    asio::write(maker_socket, asio::buffer(subscribe));
+    const auto busy = read_event(maker_socket, 128, 21);
+    ASSERT_EQ(busy.size(), 21u);
+    EXPECT_EQ(busy[12], static_cast<std::uint8_t>(Status::Busy));
+    EXPECT_EQ(bytes::Read<std::uint64_t>(std::span(busy).first<8>()), 0u);
+    executor = std::jthread([&](std::stop_token token) {
+        std::stop_callback stop(token, [&] { pipeline.Stop(); });
+        pipeline.RunEngine([&] { gateway.NotifyResults(); });
+    });
+    read_event(maker_socket, 135, 8);
     submit(maker_socket, {17, 1, Side::Sell, OrderMode::Limit, 98, 5});
     const auto accepted = read_event(maker_socket, 129, 58);
     ASSERT_EQ(accepted.size(), 58u);
     const auto first = std::span(accepted);
-    EXPECT_EQ(bytes::Read<std::uint64_t>(first.first<8>()), 1u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(first.first<8>()), 2u);
     EXPECT_EQ(first[12], 13);
     EXPECT_EQ(bytes::Read<std::uint64_t>(first.subspan<13, 8>()), 17u);
     EXPECT_EQ(bytes::Read<std::uint64_t>(first.subspan<21, 8>()), 1u);
@@ -223,7 +250,7 @@ TEST(Gateway, DeliversOrderEventsOverTcpToTheirOwners) {
     EXPECT_EQ(bytes::Read<std::uint64_t>(std::span(maker).subspan<13, 8>()), 17u);
     EXPECT_EQ(maker.back(), 0);
     const auto fill = std::span(taker);
-    EXPECT_EQ(bytes::Read<std::uint64_t>(fill.first<8>()), 2u);
+    EXPECT_EQ(bytes::Read<std::uint64_t>(fill.first<8>()), 3u);
     EXPECT_EQ(bytes::Read<std::uint32_t>(fill.subspan<8, 4>()), 1u);
     EXPECT_EQ(bytes::Read<std::uint64_t>(fill.subspan<13, 8>()), 42u);
     EXPECT_EQ(bytes::Read<std::uint64_t>(fill.subspan<50, 8>()), 3u);

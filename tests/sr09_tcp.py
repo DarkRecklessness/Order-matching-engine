@@ -86,7 +86,9 @@ def CheckSlowSubscriber(executable, wal, accounts, tokens):
         Expect(admin, 1, accepted)
         for order_id in range(1, 257):
             trader.sendall(Buy(order_id))
-            Expect(trader, order_id + 1, accepted, order_id, 129)
+            Expect(trader, 2 * order_id, accepted, order_id, 129)
+            slow.sendall(Buy(order_id))
+            Expect(slow, 2 * order_id + 1, accepted, order_id, 129)
         initial = QueryBook(healthy, 11)
         assert QueryBook(slow, 11) == initial
 
@@ -103,17 +105,17 @@ def CheckSlowSubscriber(executable, wal, accounts, tokens):
             CheckUpdate(event_number + 1)
 
         event_number = initial[1] + 1
-        # The slow subscriber stops consuming replies while requesting ordinary snapshots.
+        # The slow trader remains subscribed and stops consuming replies to own-order queries.
         for order_id in range(257, 281):
             try:
-                slow.sendall(Frame(7) * 32)
+                slow.sendall(Frame(6) * 32)
             except (BrokenPipeError, ConnectionResetError):
                 pass
             ReplaceOrder(order_id, event_number)
             event_number += 2
             if select.select([process.stderr], [], [], 0.02)[0]:
                 line = process.stderr.readline()
-                assert "participant=4 role=observer reason=slow_client" in line, line
+                assert "participant=4 role=trader reason=slow_client" in line, line
                 break
         else:
             raise AssertionError("slow subscriber did not reach the output queue limit")
@@ -139,6 +141,8 @@ def Main(executable, scenario):
         accounts = Path(root) / "accounts"
         tokens = [os.urandom(32) for _ in range(4)]
         roles = ("admin", "trader", "observer", "observer")
+        if scenario == "slow-subscriber":
+            roles = ("admin", "trader", "observer", "trader")
         if scenario == "rate-limit":
             roles = ("admin", "trader", "trader", "trader")
         accounts.write_text("".join(
