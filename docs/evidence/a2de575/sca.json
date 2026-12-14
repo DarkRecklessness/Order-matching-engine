@@ -1,0 +1,27 @@
+{
+  "revision": "a2de5751486d22185fb50b405a65d8d8272dc758",
+  "image_ids": {
+    "build": "sha256:66b37c1cea71f843a1468aa3d8cbe2abaabc5a94d94d8ff38f6debee1720693b",
+    "runtime": "sha256:fd48e18cb7b4f6d968a3b3ebcf5a7c2128e985ec82380925ebfe95ed4a5a2838"
+  },
+  "timestamp_utc": "2026-12-14T06:29:25.227112+00:00",
+  "advisory_source": "https://api.osv.dev/v1/query",
+  "source_dependencies": [
+    {
+      "name": "asio",
+      "usage": "compiled headers",
+      "commit": "8806a6803cde7054c3049d3666d3ec36786568c5",
+      "advisories": []
+    },
+    {
+      "name": "googletest",
+      "usage": "tests only",
+      "commit": "b514bdc898e2951020cbdca1304b75f5950d1f59",
+      "advisories": []
+    }
+  ],
+  "runtime_linked_packages": [
+    "libssl3t64:amd64\t3.0.13-0ubuntu3.18",
+    "libstdc++6:amd64\t14.2.0-4ubuntu2~24.04.2"
+  ]
+}

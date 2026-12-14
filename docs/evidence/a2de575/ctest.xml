@@ -1,0 +1,495 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="Linux-c++"
+	tests="34"
+	failures="0"
+	disabled="0"
+	skipped="0"
+	hostname="buildkitsandbox"
+	time="13"
+	timestamp="2026-12-14T06:28:57"
+	>
+	<testcase name="Pipeline.PreservesOrderedPrivateReportsFromEngine" classname="Pipeline.PreservesOrderedPrivateReportsFromEngine" time="0.00618481" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = Pipeline.PreservesOrderedPrivateReportsFromEngine
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Pipeline
+[ RUN      ] Pipeline.PreservesOrderedPrivateReportsFromEngine
+[       OK ] Pipeline.PreservesOrderedPrivateReportsFromEngine (3 ms)
+[----------] 1 test from Pipeline (3 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (3 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="MessageRate.RejectsThenClosesWithoutAffectingAnotherSession" classname="MessageRate.RejectsThenClosesWithoutAffectingAnotherSession" time="0.00345763" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = MessageRate.RejectsThenClosesWithoutAffectingAnotherSession
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from MessageRate
+[ RUN      ] MessageRate.RejectsThenClosesWithoutAffectingAnotherSession
+[       OK ] MessageRate.RejectsThenClosesWithoutAffectingAnotherSession (0 ms)
+[----------] 1 test from MessageRate (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="MessageRate.ClosesUnderTenTimesTheConfiguredArrivalRate" classname="MessageRate.ClosesUnderTenTimesTheConfiguredArrivalRate" time="0.00330021" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = MessageRate.ClosesUnderTenTimesTheConfiguredArrivalRate
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from MessageRate
+[ RUN      ] MessageRate.ClosesUnderTenTimesTheConfiguredArrivalRate
+[       OK ] MessageRate.ClosesUnderTenTimesTheConfiguredArrivalRate (0 ms)
+[----------] 1 test from MessageRate (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="Gateway.DeliversOrderEventsOverTcpToTheirOwners" classname="Gateway.DeliversOrderEventsOverTcpToTheirOwners" time="0.0917128" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = Gateway.DeliversOrderEventsOverTcpToTheirOwners
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Gateway
+[ RUN      ] Gateway.DeliversOrderEventsOverTcpToTheirOwners
+[       OK ] Gateway.DeliversOrderEventsOverTcpToTheirOwners (88 ms)
+[----------] 1 test from Gateway (88 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (88 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="Protocol.SnapshotRequestIsEmptyAndObserverAccessIsReadOnly" classname="Protocol.SnapshotRequestIsEmptyAndObserverAccessIsReadOnly" time="0.00265687" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = Protocol.SnapshotRequestIsEmptyAndObserverAccessIsReadOnly
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Protocol
+[ RUN      ] Protocol.SnapshotRequestIsEmptyAndObserverAccessIsReadOnly
+[       OK ] Protocol.SnapshotRequestIsEmptyAndObserverAccessIsReadOnly (0 ms)
+[----------] 1 test from Protocol (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="Protocol.OwnOrdersRequestHasNoOwnerFieldAndRequiresTraderRole" classname="Protocol.OwnOrdersRequestHasNoOwnerFieldAndRequiresTraderRole" time="0.00259356" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = Protocol.OwnOrdersRequestHasNoOwnerFieldAndRequiresTraderRole
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Protocol
+[ RUN      ] Protocol.OwnOrdersRequestHasNoOwnerFieldAndRequiresTraderRole
+[       OK ] Protocol.OwnOrdersRequestHasNoOwnerFieldAndRequiresTraderRole (0 ms)
+[----------] 1 test from Protocol (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="Protocol.CommandRoundTripUsesBigEndian" classname="Protocol.CommandRoundTripUsesBigEndian" time="0.00231327" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = Protocol.CommandRoundTripUsesBigEndian
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Protocol
+[ RUN      ] Protocol.CommandRoundTripUsesBigEndian
+[       OK ] Protocol.CommandRoundTripUsesBigEndian (0 ms)
+[----------] 1 test from Protocol (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="Protocol.RejectsInvalidHeadersAndBodies" classname="Protocol.RejectsInvalidHeadersAndBodies" time="0.00274588" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = Protocol.RejectsInvalidHeadersAndBodies
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Protocol
+[ RUN      ] Protocol.RejectsInvalidHeadersAndBodies
+[       OK ] Protocol.RejectsInvalidHeadersAndBodies (0 ms)
+[----------] 1 test from Protocol (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="Protocol.AcceptsOnlyDocumentedRequestHeaders" classname="Protocol.AcceptsOnlyDocumentedRequestHeaders" time="0.00225558" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = Protocol.AcceptsOnlyDocumentedRequestHeaders
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Protocol
+[ RUN      ] Protocol.AcceptsOnlyDocumentedRequestHeaders
+[       OK ] Protocol.AcceptsOnlyDocumentedRequestHeaders (0 ms)
+[----------] 1 test from Protocol (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="Protocol.SubscriptionCommandsRequirePublicRoleAndEmptyBodies" classname="Protocol.SubscriptionCommandsRequirePublicRoleAndEmptyBodies" time="0.0028932" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = Protocol.SubscriptionCommandsRequirePublicRoleAndEmptyBodies
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Protocol
+[ RUN      ] Protocol.SubscriptionCommandsRequirePublicRoleAndEmptyBodies
+[       OK ] Protocol.SubscriptionCommandsRequirePublicRoleAndEmptyBodies (0 ms)
+[----------] 1 test from Protocol (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="Accounts.CredentialsDetermineIdentityAndRole" classname="Accounts.CredentialsDetermineIdentityAndRole" time="0.00367853" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = Accounts.CredentialsDetermineIdentityAndRole
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Accounts
+[ RUN      ] Accounts.CredentialsDetermineIdentityAndRole
+[       OK ] Accounts.CredentialsDetermineIdentityAndRole (1 ms)
+[----------] 1 test from Accounts (1 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (1 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="Accounts.DuplicateIdentityFailsStartup" classname="Accounts.DuplicateIdentityFailsStartup" time="0.00350433" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = Accounts.DuplicateIdentityFailsStartup
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Accounts
+[ RUN      ] Accounts.DuplicateIdentityFailsStartup
+[       OK ] Accounts.DuplicateIdentityFailsStartup (0 ms)
+[----------] 1 test from Accounts (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="BoundedQueue.PreservesFifoAndRejectsWhenFullOrClosed" classname="BoundedQueue.PreservesFifoAndRejectsWhenFullOrClosed" time="0.00281434" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = BoundedQueue.PreservesFifoAndRejectsWhenFullOrClosed
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from BoundedQueue
+[ RUN      ] BoundedQueue.PreservesFifoAndRejectsWhenFullOrClosed
+[       OK ] BoundedQueue.PreservesFifoAndRejectsWhenFullOrClosed (0 ms)
+[----------] 1 test from BoundedQueue (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="CommandAuthorization.SeparatesTradingAndAdminCommands" classname="CommandAuthorization.SeparatesTradingAndAdminCommands" time="0.00361844" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = CommandAuthorization.SeparatesTradingAndAdminCommands
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from CommandAuthorization
+[ RUN      ] CommandAuthorization.SeparatesTradingAndAdminCommands
+[       OK ] CommandAuthorization.SeparatesTradingAndAdminCommands (0 ms)
+[----------] 1 test from CommandAuthorization (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="SecurityLog.RecordsActorAndReasonAndReportsOverflow" classname="SecurityLog.RecordsActorAndReasonAndReportsOverflow" time="0.00291702" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = SecurityLog.RecordsActorAndReasonAndReportsOverflow
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from SecurityLog
+[ RUN      ] SecurityLog.RecordsActorAndReasonAndReportsOverflow
+[       OK ] SecurityLog.RecordsActorAndReasonAndReportsOverflow (0 ms)
+[----------] 1 test from SecurityLog (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="Wal.MatchingReplayRequiresSameRulesAndRejectsLegacyMockJournal" classname="Wal.MatchingReplayRequiresSameRulesAndRejectsLegacyMockJournal" time="0.00700715" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = Wal.MatchingReplayRequiresSameRulesAndRejectsLegacyMockJournal
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Wal
+[ RUN      ] Wal.MatchingReplayRequiresSameRulesAndRejectsLegacyMockJournal
+[       OK ] Wal.MatchingReplayRequiresSameRulesAndRejectsLegacyMockJournal (3 ms)
+[----------] 1 test from Wal (3 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (4 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="Wal.ReplaysDurableCommandsAndContinuesSequence" classname="Wal.ReplaysDurableCommandsAndContinuesSequence" time="0.00789656" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = Wal.ReplaysDurableCommandsAndContinuesSequence
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Wal
+[ RUN      ] Wal.ReplaysDurableCommandsAndContinuesSequence
+[       OK ] Wal.ReplaysDurableCommandsAndContinuesSequence (4 ms)
+[----------] 1 test from Wal (4 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (4 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="Wal.TrimsOnlyAnIncompleteFinalRecord" classname="Wal.TrimsOnlyAnIncompleteFinalRecord" time="0.011992" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = Wal.TrimsOnlyAnIncompleteFinalRecord
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Wal
+[ RUN      ] Wal.TrimsOnlyAnIncompleteFinalRecord
+[       OK ] Wal.TrimsOnlyAnIncompleteFinalRecord (7 ms)
+[----------] 1 test from Wal (7 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (7 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="Wal.ReportsTheFirstMissingOrReorderedSequence" classname="Wal.ReportsTheFirstMissingOrReorderedSequence" time="0.00822506" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = Wal.ReportsTheFirstMissingOrReorderedSequence
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Wal
+[ RUN      ] Wal.ReportsTheFirstMissingOrReorderedSequence
+[       OK ] Wal.ReportsTheFirstMissingOrReorderedSequence (4 ms)
+[----------] 1 test from Wal (4 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (4 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="Wal.RejectsCorruptionAndLocksOutASecondWriter" classname="Wal.RejectsCorruptionAndLocksOutASecondWriter" time="0.0060065" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = Wal.RejectsCorruptionAndLocksOutASecondWriter
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Wal
+[ RUN      ] Wal.RejectsCorruptionAndLocksOutASecondWriter
+[       OK ] Wal.RejectsCorruptionAndLocksOutASecondWriter (3 ms)
+[----------] 1 test from Wal (3 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (3 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="MatchingEngine.BlockSurvivesReopeningAndDoesNotConsumeRejectedOrderId" classname="MatchingEngine.BlockSurvivesReopeningAndDoesNotConsumeRejectedOrderId" time="0.00321401" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = MatchingEngine.BlockSurvivesReopeningAndDoesNotConsumeRejectedOrderId
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from MatchingEngine
+[ RUN      ] MatchingEngine.BlockSurvivesReopeningAndDoesNotConsumeRejectedOrderId
+[       OK ] MatchingEngine.BlockSurvivesReopeningAndDoesNotConsumeRejectedOrderId (0 ms)
+[----------] 1 test from MatchingEngine (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="MatchingEngine.AdminLimitsAffectSubsequentAdmissionsOnly" classname="MatchingEngine.AdminLimitsAffectSubsequentAdmissionsOnly" time="0.002229" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = MatchingEngine.AdminLimitsAffectSubsequentAdmissionsOnly
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from MatchingEngine
+[ RUN      ] MatchingEngine.AdminLimitsAffectSubsequentAdmissionsOnly
+[       OK ] MatchingEngine.AdminLimitsAffectSubsequentAdmissionsOnly (0 ms)
+[----------] 1 test from MatchingEngine (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="MatchingEngine.PublicSnapshotPreservesPriceTimeAndIsIndependentOfOwners" classname="MatchingEngine.PublicSnapshotPreservesPriceTimeAndIsIndependentOfOwners" time="0.00181772" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = MatchingEngine.PublicSnapshotPreservesPriceTimeAndIsIndependentOfOwners
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from MatchingEngine
+[ RUN      ] MatchingEngine.PublicSnapshotPreservesPriceTimeAndIsIndependentOfOwners
+[       OK ] MatchingEngine.PublicSnapshotPreservesPriceTimeAndIsIndependentOfOwners (0 ms)
+[----------] 1 test from MatchingEngine (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="MatchingEngine.SweepsBestPricesAndFifoBeforeRestingLimitRemainder" classname="MatchingEngine.SweepsBestPricesAndFifoBeforeRestingLimitRemainder" time="0.00209391" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = MatchingEngine.SweepsBestPricesAndFifoBeforeRestingLimitRemainder
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from MatchingEngine
+[ RUN      ] MatchingEngine.SweepsBestPricesAndFifoBeforeRestingLimitRemainder
+[       OK ] MatchingEngine.SweepsBestPricesAndFifoBeforeRestingLimitRemainder (0 ms)
+[----------] 1 test from MatchingEngine (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="MatchingEngine.ChecksLimitsBeforeMatchingAndConsumesOnlyAdmittedIds" classname="MatchingEngine.ChecksLimitsBeforeMatchingAndConsumesOnlyAdmittedIds" time="0.0021037" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = MatchingEngine.ChecksLimitsBeforeMatchingAndConsumesOnlyAdmittedIds
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from MatchingEngine
+[ RUN      ] MatchingEngine.ChecksLimitsBeforeMatchingAndConsumesOnlyAdmittedIds
+[       OK ] MatchingEngine.ChecksLimitsBeforeMatchingAndConsumesOnlyAdmittedIds (0 ms)
+[----------] 1 test from MatchingEngine (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="MatchingEngine.RejectsOverflowWithoutChangingLevelOrLosingPriority" classname="MatchingEngine.RejectsOverflowWithoutChangingLevelOrLosingPriority" time="0.00186497" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = MatchingEngine.RejectsOverflowWithoutChangingLevelOrLosingPriority
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from MatchingEngine
+[ RUN      ] MatchingEngine.RejectsOverflowWithoutChangingLevelOrLosingPriority
+[       OK ] MatchingEngine.RejectsOverflowWithoutChangingLevelOrLosingPriority (0 ms)
+[----------] 1 test from MatchingEngine (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="MatchingEngine.CloseReportsAreDeterministicAndIdsSurviveReopen" classname="MatchingEngine.CloseReportsAreDeterministicAndIdsSurviveReopen" time="0.00173354" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = MatchingEngine.CloseReportsAreDeterministicAndIdsSurviveReopen
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from MatchingEngine
+[ RUN      ] MatchingEngine.CloseReportsAreDeterministicAndIdsSurviveReopen
+[       OK ] MatchingEngine.CloseReportsAreDeterministicAndIdsSurviveReopen (0 ms)
+[----------] 1 test from MatchingEngine (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="MatchingEngine.PublicEventsReconstructSnapshotsAndReplayWithoutOwnerFields" classname="MatchingEngine.PublicEventsReconstructSnapshotsAndReplayWithoutOwnerFields" time="0.0026833" status="run">
+		<properties/>
+		<system-out>Running main() from /build/_deps/googletest-src/googletest/src/gtest_main.cc
+Note: Google Test filter = MatchingEngine.PublicEventsReconstructSnapshotsAndReplayWithoutOwnerFields
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from MatchingEngine
+[ RUN      ] MatchingEngine.PublicEventsReconstructSnapshotsAndReplayWithoutOwnerFields
+[       OK ] MatchingEngine.PublicEventsReconstructSnapshotsAndReplayWithoutOwnerFields (0 ms)
+[----------] 1 test from MatchingEngine (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+</system-out>
+	</testcase>
+	<testcase name="ome_tcp_smoke" classname="ome_tcp_smoke" time="1.14003" status="run">
+		<properties>
+			<property name="cmake_labels" value="tcp-security"/>
+		</properties>
+		<system-out></system-out>
+	</testcase>
+	<testcase name="ome_sr05_tcp" classname="ome_sr05_tcp" time="1.7275" status="run">
+		<properties>
+			<property name="cmake_labels" value="tcp-security"/>
+		</properties>
+		<system-out></system-out>
+	</testcase>
+	<testcase name="ome_sr09_login_deadline" classname="ome_sr09_login_deadline" time="5.10083" status="run">
+		<properties>
+			<property name="cmake_labels" value="tcp-security"/>
+		</properties>
+		<system-out></system-out>
+	</testcase>
+	<testcase name="ome_sr09_rate_limit" classname="ome_sr09_rate_limit" time="0.19678" status="run">
+		<properties>
+			<property name="cmake_labels" value="tcp-security"/>
+		</properties>
+		<system-out></system-out>
+	</testcase>
+	<testcase name="ome_sr09_slow_subscriber" classname="ome_sr09_slow_subscriber" time="0.735069" status="run">
+		<properties>
+			<property name="cmake_labels" value="tcp-security"/>
+		</properties>
+		<system-out></system-out>
+	</testcase>
+	<testcase name="ome_sr07_crash_replay" classname="ome_sr07_crash_replay" time="4.17179" status="run">
+		<properties/>
+		<system-out>Pre-append stop and 100 crash/replay cycles (seed 7307) passed
+Last submitted order retained: 73; absent: 27
+</system-out>
+	</testcase>
+</testsuite>

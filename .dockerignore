@@ -1,0 +1,10 @@
+*
+!Dockerfile
+!CMakeLists.txt
+!include/
+!include/**
+!src/
+!src/**
+!tests/
+!tests/**
+**/__pycache__/

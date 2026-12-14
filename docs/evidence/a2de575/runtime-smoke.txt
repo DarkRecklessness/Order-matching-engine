@@ -1,0 +1,3 @@
+image_id=sha256:fd48e18cb7b4f6d968a3b3ebcf5a7c2128e985ec82380925ebfe95ed4a5a2838 architecture=amd64 user=10001:10001 revision=a2de5751486d22185fb50b405a65d8d8272dc758
+Trade and remaining book confirmed in runtime image
+WAL fulfilled restart, own order and duplicate checks

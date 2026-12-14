@@ -1,8 +1,13 @@
 #include "gateway.hpp"
 
+#include "message_rate.hpp"
+#include "reply_budget.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <deque>
+#include <fstream>
+#include <stdexcept>
 #include <utility>
 
 namespace ome {
@@ -10,11 +15,25 @@ namespace ome {
 using asio::ip::tcp;
 using namespace std::chrono_literals;
 
+namespace {
+
+std::size_t ReadTcpWriteBudget() {
+    std::ifstream settings("/proc/sys/net/ipv4/tcp_wmem");
+    std::size_t minimum{}, initial{}, maximum{};
+    if (!(settings >> minimum >> initial >> maximum) ||
+        maximum <= protocol::header_size + protocol::reply_size) {
+        throw std::runtime_error("cannot read TCP write budget from net.ipv4.tcp_wmem");
+    }
+    return maximum;
+}
+
+}  // namespace
+
 class Gateway::Session : public std::enable_shared_from_this<Session> {
 public:
     Session(Gateway& gateway, tcp::socket socket)
         : gateway_(gateway), socket_(std::move(socket)), strand_(asio::make_strand(gateway.io_)),
-          login_timer_(gateway.io_) {}
+          login_timer_(gateway.io_), reply_budget_(gateway.max_pending_reply_bytes_) {}
 
     void Start() {
         asio::dispatch(strand_, [self = shared_from_this()] {
@@ -34,10 +53,13 @@ public:
         });
     }
 
-    void Deliver(protocol::OutboundMessage frame) {
-        if (ReserveReply()) {
-            asio::post(strand_, [self = shared_from_this(), frame = std::move(frame)]() mutable {
-                self->EnqueueReserved(std::move(frame));
+    void Deliver(protocol::OutboundMessage frame, bool completes_snapshot = false) {
+        const auto* reply = std::get_if<protocol::ReplyFrame>(&frame);
+        const auto size = reply ? reply->size : std::get<std::vector<std::uint8_t>>(frame).size();
+        if (ReserveReply(size)) {
+            asio::post(strand_, [self = shared_from_this(), frame = std::move(frame),
+                                 size, completes_snapshot]() mutable {
+                self->EnqueueReserved({std::move(frame), size, completes_snapshot});
             });
         }
     }
@@ -89,20 +111,19 @@ private:
     }
 
     void HandleFrame(protocol::Header header) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now - window_start_ >= 1s) {
-            window_start_ = now;
-            window_messages_ = 0;
-        }
-        ++window_messages_;
         const auto body = std::span(body_).first(header.size);
-        if (window_messages_ <= messages_per_window) {
-            HandleRequest(header, body);
-        } else if (window_messages_ <= messages_per_window + 4) {
-            const auto payload = protocol::DecodeCommand(header, body);
-            Reply(Status::RateLimited, payload ? ClientOrderId(*payload) : 0);
-        } else {
-            Close();
+        switch (message_rate_.Receive(MessageRate::Clock::now())) {
+            case MessageRate::Decision::Accept:
+                HandleRequest(header, body);
+                break;
+            case MessageRate::Decision::Reject: {
+                const auto payload = protocol::DecodeCommand(header, body);
+                Reply(Status::RateLimited, payload ? ClientOrderId(*payload) : 0);
+                break;
+            }
+            case MessageRate::Decision::Close:
+                Close();
+                break;
         }
         ReadHeader();
     }
@@ -133,9 +154,14 @@ private:
             Reply(Status::InvalidMessage);
             return;
         }
-        if (!gateway_.pipeline_.Submit(Command{*actor_, *payload, session_id_})) {
+        const bool snapshot = header.type == protocol::Type::SubscribeBook ||
+                              header.type == protocol::Type::GetBookSnapshot;
+        if ((snapshot && snapshot_pending_) ||
+            !gateway_.pipeline_.Submit(Command{*actor_, *payload, session_id_})) {
             Reply(Status::Busy, ClientOrderId(*payload));
+            return;
         }
+        snapshot_pending_ |= snapshot;
     }
 
     void Login(std::span<const std::uint8_t> body) {
@@ -156,20 +182,20 @@ private:
     }
 
     void Reply(Status status, std::uint64_t order_id = 0) {
-        if (ReserveReply()) {
-            EnqueueReserved(protocol::EncodeReply(0, 0, status, order_id));
+        auto frame = protocol::EncodeReply(0, 0, status, order_id);
+        if (ReserveReply(frame.size)) {
+            EnqueueReserved({frame, frame.size, false});
         }
     }
 
-    bool ReserveReply() {
+    bool ReserveReply(std::size_t bytes) {
         if (closing_) {
             return false;
         }
         // Count posted frames as well as the actual write queue.
-        if (pending_replies_.fetch_add(1) < max_pending_replies) {
+        if (reply_budget_.TryReserve(bytes)) {
             return true;
         }
-        pending_replies_.fetch_sub(1);
         if (!closing_.exchange(true)) {
             asio::post(strand_, [self = shared_from_this()] {
                 self->gateway_.security_log_.SlowClient(self->actor_);
@@ -179,28 +205,39 @@ private:
         return false;
     }
 
-    void EnqueueReserved(protocol::OutboundMessage frame) {
+    struct QueuedReply {
+        protocol::OutboundMessage frame;
+        std::size_t size;
+        bool completes_snapshot;
+    };
+
+    void EnqueueReserved(QueuedReply reply) {
         if (closing_) {
-            pending_replies_.fetch_sub(1);
+            reply_budget_.Release(reply.size);
             return;
         }
-        replies_.push_back(std::move(frame));
+        replies_.push_back(std::move(reply));
         if (replies_.size() == 1) {
             WriteReply();
         }
     }
 
     void WriteReply() {
-        const auto& message = replies_.front();
+        const auto& message = replies_.front().frame;
         const auto* frame = std::get_if<protocol::ReplyFrame>(&message);
         const auto buffer = frame ? asio::buffer(frame->bytes.data(), frame->size)
                                   : asio::buffer(std::get<std::vector<std::uint8_t>>(message));
         asio::async_write(socket_, buffer, asio::bind_executor(strand_,
             [self = shared_from_this()](asio::error_code error, std::size_t) {
+                const auto size = self->replies_.front().size;
+                const bool completes_snapshot = self->replies_.front().completes_snapshot;
                 self->replies_.pop_front();
-                self->pending_replies_.fetch_sub(1);
+                self->reply_budget_.Release(size);
+                if (completes_snapshot) self->snapshot_pending_ = false;
                 if (error || self->closing_) {
                     self->Close();
+                    for (const auto& reply : self->replies_) self->reply_budget_.Release(reply.size);
+                    self->replies_.clear();
                 } else if (!self->replies_.empty()) {
                     self->WriteReply();
                 } else if (self->close_after_write_) {
@@ -221,8 +258,6 @@ private:
         gateway_.Release(this, actor_);
     }
 
-    static constexpr std::size_t messages_per_window = 1024;
-    static constexpr std::size_t max_pending_replies = 64;
     inline static std::atomic<std::uint64_t> next_session_id_{0};
     const std::uint64_t session_id_ = ++next_session_id_;
 
@@ -233,18 +268,19 @@ private:
     std::optional<Actor> actor_;
     protocol::HeaderBytes header_{};
     std::array<std::uint8_t, protocol::login_size> body_{};
-    std::deque<protocol::OutboundMessage> replies_;
-    std::atomic<std::size_t> pending_replies_{0};
+    std::deque<QueuedReply> replies_;
+    ReplyBudget reply_budget_;
     std::atomic<bool> closing_{false};
     bool closed_ = false;
     bool close_after_write_ = false;
-    std::chrono::steady_clock::time_point window_start_ = std::chrono::steady_clock::now();
-    std::size_t window_messages_ = 0;
+    bool snapshot_pending_ = false;
+    MessageRate message_rate_{MessageRate::Clock::now()};
 };
 
 Gateway::Gateway(asio::io_context& io, std::uint16_t port, const Accounts& accounts,
                  Pipeline& pipeline, SecurityLog& security_log)
     : io_(io), accounts_(accounts), pipeline_(pipeline), security_log_(security_log),
+      max_pending_reply_bytes_(ReadTcpWriteBudget()),
       acceptor_(io, tcp::endpoint(asio::ip::address_v4::loopback(), port)),
       dispatcher_(asio::make_strand(io)) {}
 
@@ -340,6 +376,7 @@ void Gateway::DispatchResults() {
         // maker/taker executions and cancellations belonging to different owners.
         std::unordered_map<std::uint64_t, std::vector<std::uint8_t>> batches;
         std::unordered_map<std::uint64_t, std::shared_ptr<Session>> targets;
+        std::shared_ptr<Session> snapshot_target;
         std::vector<std::uint8_t> public_batch;
         for (std::size_t index = 0; index < reports.size(); ++index) {
             const auto& report = reports[index];
@@ -350,21 +387,25 @@ void Gateway::DispatchResults() {
             const auto* snapshot = std::get_if<BookSnapshot>(&report.event);
             const auto session = Find(report.recipient);
             if (!session) continue;
-            if ((snapshot && snapshot->subscribe) ||
-                std::holds_alternative<SubscriptionStopped>(report.event)) {
+            if (snapshot || std::holds_alternative<SubscriptionStopped>(report.event)) {
                 // A delayed response must not subscribe a new login of the same actor.
                 if (session->Id() != result->session_id || session->Closing()) continue;
-                if (snapshot) subscribers_[report.recipient] = session;
-                else subscribers_.erase(report.recipient);
+                if (snapshot) {
+                    snapshot_target = session;
+                    if (snapshot->subscribe) subscribers_[report.recipient] = session;
+                } else {
+                    subscribers_.erase(report.recipient);
+                }
             }
             targets[report.recipient] = session;
-            const auto message = protocol::EncodeReport(result->sequence, index, report);
+            auto message = protocol::EncodeReport(result->sequence, index, report);
             auto& batch = batches[report.recipient];
             if (const auto* frame = std::get_if<protocol::ReplyFrame>(&message)) {
                 batch.insert(batch.end(), frame->bytes.begin(), frame->bytes.begin() + frame->size);
             } else {
-                const auto& bytes = std::get<std::vector<std::uint8_t>>(message);
-                batch.insert(batch.end(), bytes.begin(), bytes.end());
+                auto& bytes = std::get<std::vector<std::uint8_t>>(message);
+                if (batch.empty()) batch = std::move(bytes);
+                else batch.insert(batch.end(), bytes.begin(), bytes.end());
             }
         }
         for (auto it = subscribers_.begin(); it != subscribers_.end();) {
@@ -385,7 +426,8 @@ void Gateway::DispatchResults() {
             ++it;
         }
         for (auto& [recipient, batch] : batches) {
-            targets.at(recipient)->Deliver(std::move(batch));
+            const auto& session = targets.at(recipient);
+            session->Deliver(std::move(batch), session == snapshot_target);
         }
     }
     dispatch_scheduled_ = false;
