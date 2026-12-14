@@ -20,6 +20,11 @@ def Frame(kind, payload=b""):
     return struct.pack("!BBH", 1, kind, len(payload)) + payload
 
 
+def Buy(order_id, price=90, quantity=3, instrument=1, side=1, mode=1):
+    body = struct.pack("!QIBBQQ", order_id, instrument, side, mode, price, quantity)
+    return Frame(new_order_type, body)
+
+
 def ReadExact(connection, size):
     data = bytearray()
     while len(data) < size:
@@ -119,9 +124,6 @@ def QueryBook(connection, request=7):
 
 
 def CheckRuleChanges(executable, wal, accounts, tokens):
-    def Buy(order_id, price, quantity):
-        return Frame(new_order_type, struct.pack("!QIBBQQ", order_id, 1, 1, 1, price, quantity))
-
     limits = Frame(8, struct.pack("!QQQI", 100, 105, 3, 1))
     with Server(executable, wal, accounts, 2) as (process, port), contextlib.ExitStack() as stack:
         admin = Login(stack, port, 1, tokens[0])

@@ -1,5 +1,7 @@
 #include "gateway.hpp"
 
+#include "message_rate.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <deque>
@@ -89,20 +91,19 @@ private:
     }
 
     void HandleFrame(protocol::Header header) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now - window_start_ >= 1s) {
-            window_start_ = now;
-            window_messages_ = 0;
-        }
-        ++window_messages_;
         const auto body = std::span(body_).first(header.size);
-        if (window_messages_ <= messages_per_window) {
-            HandleRequest(header, body);
-        } else if (window_messages_ <= messages_per_window + 4) {
-            const auto payload = protocol::DecodeCommand(header, body);
-            Reply(Status::RateLimited, payload ? ClientOrderId(*payload) : 0);
-        } else {
-            Close();
+        switch (message_rate_.Receive(MessageRate::Clock::now())) {
+            case MessageRate::Decision::Accept:
+                HandleRequest(header, body);
+                break;
+            case MessageRate::Decision::Reject: {
+                const auto payload = protocol::DecodeCommand(header, body);
+                Reply(Status::RateLimited, payload ? ClientOrderId(*payload) : 0);
+                break;
+            }
+            case MessageRate::Decision::Close:
+                Close();
+                break;
         }
         ReadHeader();
     }
@@ -221,7 +222,6 @@ private:
         gateway_.Release(this, actor_);
     }
 
-    static constexpr std::size_t messages_per_window = 1024;
     static constexpr std::size_t max_pending_replies = 64;
     inline static std::atomic<std::uint64_t> next_session_id_{0};
     const std::uint64_t session_id_ = ++next_session_id_;
@@ -238,8 +238,7 @@ private:
     std::atomic<bool> closing_{false};
     bool closed_ = false;
     bool close_after_write_ = false;
-    std::chrono::steady_clock::time_point window_start_ = std::chrono::steady_clock::now();
-    std::size_t window_messages_ = 0;
+    MessageRate message_rate_{MessageRate::Clock::now()};
 };
 
 Gateway::Gateway(asio::io_context& io, std::uint16_t port, const Accounts& accounts,

@@ -1,4 +1,5 @@
 #include "../src/gateway.hpp"
+#include "../src/message_rate.hpp"
 #include "ome/bytes.hpp"
 #include "ome/accounts.hpp"
 #include "ome/bounded_queue.hpp"
@@ -10,8 +11,10 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -101,6 +104,48 @@ TEST(Pipeline, PreservesOrderedPrivateReportsFromEngine) {
     EXPECT_EQ(cancel.reason, CancelReason::IocRemainder);
     EXPECT_EQ(cancel.cancelled_quantity, 3u);
     EXPECT_EQ(cancel.order.remaining_quantity, 0u);
+}
+
+TEST(MessageRate, RejectsThenClosesWithoutAffectingAnotherSession) {
+    using namespace std::chrono_literals;
+    using Decision = MessageRate::Decision;
+    const MessageRate::Clock::time_point start{};
+    MessageRate sender(start);
+    MessageRate peer(start);
+    for (int count = 0; count < 1024; ++count) {
+        ASSERT_EQ(sender.Receive(start), Decision::Accept);
+    }
+    for (int count = 0; count < 4; ++count) {
+        EXPECT_EQ(sender.Receive(start + 999ms), Decision::Reject);
+        EXPECT_EQ(peer.Receive(start + 999ms), Decision::Accept);
+    }
+    EXPECT_EQ(sender.Receive(start + 999ms), Decision::Close);
+    EXPECT_EQ(peer.Receive(start + 999ms), Decision::Accept);
+    EXPECT_EQ(sender.Receive(start + 1s), Decision::Accept);
+}
+
+TEST(MessageRate, ClosesUnderTenTimesTheConfiguredArrivalRate) {
+    using namespace std::chrono_literals;
+    using Decision = MessageRate::Decision;
+    const MessageRate::Clock::time_point start{};
+    MessageRate sender(start);
+    MessageRate peer(start);
+    constexpr int arrivals_per_second = 10 * 1024;
+    int accepted = 0;
+    int limited = 0;
+    bool closed = false;
+    for (int arrival = 0; arrival < arrivals_per_second && !closed; ++arrival) {
+        const auto now = start + 1000000us * arrival / arrivals_per_second;
+        switch (sender.Receive(now)) {
+            case Decision::Accept: ++accepted; break;
+            case Decision::Reject: ++limited; break;
+            case Decision::Close: closed = true; break;
+        }
+    }
+    EXPECT_TRUE(closed);
+    EXPECT_EQ(accepted, 1024);
+    EXPECT_EQ(limited, 4);
+    EXPECT_EQ(peer.Receive(start + 100ms), Decision::Accept);
 }
 
 TEST(Gateway, DeliversOrderEventsOverTcpToTheirOwners) {
@@ -257,6 +302,27 @@ TEST(Protocol, RejectsInvalidHeadersAndBodies) {
     EXPECT_FALSE(protocol::DecodeCommand({protocol::Type::NewOrder, 30}, {}));
     const std::array<std::uint8_t, 8> zero_id{};
     EXPECT_FALSE(protocol::DecodeCommand({protocol::Type::CancelOrder, 8}, zero_id));
+}
+
+TEST(Protocol, AcceptsOnlyDocumentedRequestHeaders) {
+    constexpr std::array<std::pair<int, int>, 13> valid{
+        {{1, 40}, {2, 30}, {3, 8}, {4, 0}, {4, 16}, {5, 0}, {6, 0},
+         {7, 0}, {8, 28}, {9, 8}, {10, 8}, {11, 0}, {12, 0}}
+    };
+    for (const auto version : {0, 1, 2, 255}) {
+        for (int type = 0; type <= 255; ++type) {
+            for (int size = 0; size <= 44; ++size) {
+                const protocol::HeaderBytes bytes{
+                    static_cast<std::uint8_t>(version), static_cast<std::uint8_t>(type), 0,
+                    static_cast<std::uint8_t>(size)
+                };
+                const auto expected = version == 1 &&
+                    std::ranges::find(valid, std::pair{type, size}) != valid.end();
+                EXPECT_EQ(protocol::DecodeHeader(bytes).has_value(), expected)
+                    << "version=" << version << " type=" << type << " size=" << size;
+            }
+        }
+    }
 }
 
 TEST(Accounts, CredentialsDetermineIdentityAndRole) {
@@ -423,6 +489,50 @@ TEST(Wal, TrimsOnlyAnIncompleteFinalRecord) {
     EXPECT_EQ(wal.Replay(recorder), 2);
     ASSERT_EQ(recorder.commands.size(), 2u);
     ExpectCommand(recorder.commands[1], {2, 1002, {admin, CloseTrading{}}});
+}
+
+TEST(Wal, ReportsTheFirstMissingOrReorderedSequence) {
+    TemporaryDirectory directory;
+    const auto path = directory.path / "commands.wal";
+    std::uintmax_t header_size;
+    std::uintmax_t first_record_end;
+    {
+        ReplayRecorder recorder;
+        Wal wal(path);
+        wal.Replay(recorder);
+        header_size = std::filesystem::file_size(path);
+        const std::array first{SequencedCommand{1, 1000, {admin, OpenTrading{}}}};
+        wal.Append(first);
+        first_record_end = std::filesystem::file_size(path);
+        const std::array tail{
+            SequencedCommand{2, 1001, {alice, order}},
+            SequencedCommand{3, 1002, {alice, CancelOrder{42}}},
+        };
+        wal.Append(tail);
+    }
+
+    std::ifstream input(path, std::ios::binary);
+    const std::string original{std::istreambuf_iterator<char>(input), {}};
+    const auto record_size = first_record_end - header_size;
+    const auto second_record_end = first_record_end + record_size;
+    const auto prefix = original.substr(0, first_record_end);
+    const auto second = original.substr(first_record_end, record_size);
+    const auto third = original.substr(second_record_end, record_size);
+    const auto copy = directory.path / "modified.wal";
+    for (const auto& contents : {prefix + third, prefix + third + second}) {
+        std::ofstream(copy, std::ios::binary).write(contents.data(), contents.size());
+        std::filesystem::permissions(copy, std::filesystem::perms::owner_read |
+                                           std::filesystem::perms::owner_write);
+        ReplayRecorder recorder;
+        Wal wal(copy);
+        try {
+            wal.Replay(recorder);
+            ADD_FAILURE() << "replay continued past a malformed sequence";
+        } catch (const std::runtime_error& error) {
+            EXPECT_STREQ(error.what(), "invalid WAL record at sequence 2");
+        }
+        ASSERT_EQ(recorder.commands.size(), 1u);
+    }
 }
 
 TEST(Wal, RejectsCorruptionAndLocksOutASecondWriter) {

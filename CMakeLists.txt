@@ -60,6 +60,31 @@ if(BUILD_TESTING)
         add_test(NAME ome_tcp_smoke
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tcp_smoke.py"
                     $<TARGET_FILE:ome_server>)
-        set_tests_properties(ome_tcp_smoke PROPERTIES TIMEOUT 20)
+        add_test(NAME ome_sr05_tcp
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/sr05_tcp.py"
+                    $<TARGET_FILE:ome_server>)
+        add_test(NAME ome_sr09_login_deadline
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/sr09_tcp.py"
+                    $<TARGET_FILE:ome_server> login-deadline)
+        add_test(NAME ome_sr09_rate_limit
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/sr09_tcp.py"
+                    $<TARGET_FILE:ome_server> rate-limit)
+        add_test(NAME ome_sr09_slow_subscriber
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/sr09_tcp.py"
+                    $<TARGET_FILE:ome_server> slow-subscriber)
+        add_executable(ome_wal_replay_evidence tests/wal_replay_evidence.cpp)
+        target_link_libraries(ome_wal_replay_evidence PRIVATE ome_core)
+        add_executable(ome_server_pause_before_wal src/main.cpp tests/pause_before_wal_append.cpp)
+        target_link_libraries(ome_server_pause_before_wal PRIVATE ome_gateway)
+        target_link_options(ome_server_pause_before_wal PRIVATE -Wl,--wrap=write)
+        add_test(NAME ome_sr07_crash_replay
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/sr07_recovery.py"
+                    $<TARGET_FILE:ome_server> $<TARGET_FILE:ome_wal_replay_evidence>
+                    $<TARGET_FILE:ome_server_pause_before_wal> 100)
+        set_tests_properties(ome_sr07_crash_replay PROPERTIES TIMEOUT 90)
+
+        set_tests_properties(ome_tcp_smoke ome_sr05_tcp ome_sr09_login_deadline
+                             ome_sr09_rate_limit ome_sr09_slow_subscriber
+                             PROPERTIES TIMEOUT 20 LABELS tcp-security)
     endif()
 endif()
